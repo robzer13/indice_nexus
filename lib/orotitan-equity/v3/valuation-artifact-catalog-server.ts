@@ -11,7 +11,7 @@ import {
   type ArtifactRow,
 } from "./pilotage-trusted-loader-v3-1";
 import {
-  projectValuationCatalogEntry,
+  requireValuationCatalogEntry,
   type CatalogRunRow,
   type CatalogStageRow,
   type ValuationCatalogEntry,
@@ -142,20 +142,15 @@ export async function loadValuationArtifactCatalog(): Promise<ValuationCatalogEn
     if (!run?.published_at || !stage || stage.active_manifest_artifact_id !== artifact.manifest_artifact_id ||
         stage.active_manifest_version !== artifact.manifest_version) continue;
     const matches = manifestIndex.get(`${artifact.manifest_artifact_id}:${artifact.manifest_version}`) ?? [];
-    if (matches.length !== 1) continue;
+    if (matches.length !== 1) throw new Error("REGISTRY_CATALOG_MANIFEST_INTEGRITY_FAILED");
     const manifestArtifact = matches[0];
-    try {
-      const [manifest, artifactJson] = await Promise.all([
-        readJson(manifestArtifact), readJson(artifact),
-      ]);
-      const entry = projectValuationCatalogEntry({
-        run, stage, artifact, manifestArtifact, manifest, artifactJson,
-      });
-      if (entry) entries.push(entry);
-    } catch {
-      // A missing, inactive or byte-mismatched candidate is never shown as trusted.
-      continue;
-    }
+    const [manifest, artifactJson] = await Promise.all([
+      readJson(manifestArtifact), readJson(artifact),
+    ]);
+    const entry = requireValuationCatalogEntry({
+      run, stage, artifact, manifestArtifact, manifest, artifactJson,
+    });
+    entries.push(entry);
   }
   return entries.sort((left, right) =>
     (right.publishedAt ?? "").localeCompare(left.publishedAt ?? "") || left.company.localeCompare(right.company));

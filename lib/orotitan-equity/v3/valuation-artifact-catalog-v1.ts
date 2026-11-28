@@ -18,6 +18,10 @@ export type ValuationCatalogEntry = {
   referencePrice: string | null;
   scenarios: Array<{ name: string; value: string }>;
   ranges: Array<{ label: string; value: string }>;
+  entryPrices: Array<{ label: string; value: string }>;
+  reliability: string | null;
+  horizon: string | null;
+  limitations: string[];
 };
 
 export type CatalogStageRow = StageRow & {
@@ -47,20 +51,61 @@ function nonEmpty(value: unknown): string | null {
     ? value.trim().slice(0, 500) : null;
 }
 
-function displayValue(value: unknown): string | null {
-  if (typeof value === "string") return nonEmpty(value);
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
+function numeric(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && /^\s*-?\d+(?:\.\d+)?\s*$/.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+function decimalPlaces(value: unknown): number {
+  if (typeof value === "number") return (String(value).split(".")[1] ?? "").length;
+  if (typeof value === "string") return (value.trim().split(".")[1] ?? "").length;
+  return 0;
+}
+
+function formatNumber(value: number, places: number): string {
+  return value.toLocaleString("fr-FR", { minimumFractionDigits: places, maximumFractionDigits: places });
+}
+
+function euroValue(value: unknown): string | null {
+  const parsed = numeric(value);
+  if (parsed !== null) return `${formatNumber(parsed, 2)} €`;
+  if (typeof value === "string") {
+    const match = value.match(/^\s*(?:EUR\s*|€\s*)?(-?\d+(?:\.\d+)?)(?:\s*€)?\s*$/i);
+    if (match) {
+      const amount = Number(match[1]);
+      return Number.isFinite(amount) ? `${formatNumber(amount, 2)} €` : null;
+    }
+    return nonEmpty(value);
+  }
   const band = object(value);
   if (!band || !("min" in band) || !("max" in band)) return null;
-  const low = displayValue(band.min);
-  const high = displayValue(band.max);
+  const low = euroValue(band.min);
+  const high = euroValue(band.max);
   return low !== null && high !== null ? `${low} – ${high}` : null;
 }
 
-function metric(root: Record<string, unknown>, keys: readonly string[]): string | null {
-  for (const key of keys) {
-    if (root[key] !== undefined) return displayValue(root[key]);
+/** Source fields in these V2 artifacts are percentage points, not fractional ratios. */
+function percentValue(value: unknown): string | null {
+  if (typeof value === "string" && !/^\s*-?\d+(?:\.\d+)?\s*%?\s*$/.test(value)) return nonEmpty(value);
+  const parsed = numeric(typeof value === "string" ? value.replace(/%\s*$/, "") : value);
+  if (parsed !== null) {
+    const places = Math.min(20, decimalPlaces(typeof value === "string" ? value.replace(/%\s*$/, "").trim() : value));
+    return `${formatNumber(parsed, places)} %`;
   }
+  const band = object(value);
+  if (!band || !("min" in band) || !("max" in band)) return null;
+  const low = percentValue(band.min);
+  const high = percentValue(band.max);
+  return low !== null && high !== null ? `${low} – ${high}` : null;
+}
+
+function sourceText(value: unknown): string | null {
+  if (typeof value === "string") return nonEmpty(value);
+  if (typeof value === "number" && Number.isFinite(value)) return String(value);
   return null;
 }
 
@@ -123,46 +168,69 @@ export function projectValuationCatalogEntry(input: {
   const scenarioSource = object(value.intrinsic_value_eur) ?? object(value.intrinsic_value_per_share_eur);
   if (!scenarioSource) return null;
   const scenarios = (["bear", "base", "bull"] as const).map(name => ({
-    name: name.toUpperCase(), value: displayValue(scenarioSource[name]) ?? "",
+    name: name.toUpperCase(), value: euroValue(scenarioSource[name]) ?? "",
   }));
   if (scenarios.some(item => !item.value)) return null;
 
   const ranges: Array<{ label: string; value: string }> = [];
   const rangeFields: Array<[string, readonly string[]]> = [
-    ["Rendement attendu principal · valeur source", ["primary_expected_return_pct_pa", "primary_expected_return_pct"]],
-    ["Rendement de normalisation · valeur source", ["mature_normalization_return_pct_pa", "mature_normalization_return_pct"]],
-    ["Diagnostic à multiple constant · valeur source", ["same_multiple_diagnostic_pct_pa", "same_multiple_diagnostic_pct"]],
+    ["Rendement attendu principal", ["primary_expected_return_pct_pa", "primary_expected_return_pct"]],
+    ["Rendement de normalisation", ["mature_normalization_return_pct_pa", "mature_normalization_return_pct"]],
+    ["Diagnostic à multiple constant", ["same_multiple_diagnostic_pct_pa", "same_multiple_diagnostic_pct"]],
   ];
   for (const [label, keys] of rangeFields) {
-    const shown = metric(value, keys);
+    let shown: string | null = null;
+    for (const key of keys) {
+      if (value[key] !== undefined) { shown = percentValue(value[key]); break; }
+    }
     if (shown !== null) ranges.push({ label, value: shown });
   }
   const priceLadder = object(value.price_ladder_eur) ?? object(value.price_ladder);
+  const entryPrices: Array<{ label: string; value: string }> = [];
   if (priceLadder) {
-    for (const [key, item] of Object.entries(priceLadder)) {
-      const isLegacyEuroLadder = object(value.price_ladder_eur) !== null &&
-        ["exceptional_return", "required_return_h", "strong_return"].includes(key);
-      const isExplicitEuroPrice = object(value.price_ladder) !== null && /^price_.+_eur$/.test(key);
-      const isReturnThreshold = object(value.price_ladder) !== null &&
-        ["required_return_h", "strong", "exceptional"].includes(key);
-      const isPriceZone = object(value.price_ladder) !== null && key === "potential_orotitan_price_zone";
-      if (isLegacyEuroLadder || isExplicitEuroPrice || isReturnThreshold || isPriceZone) {
-        const shown = displayValue(item);
-        if (shown !== null) ranges.push({
-          label: isReturnThreshold ? `Seuil de rendement · ${key.replaceAll("_", " ")} · valeur source` :
-            isPriceZone ? "Zone de prix OroTitan · source" : `Prix cible · ${key.replaceAll("_", " ")}`,
+    const legacy = object(value.price_ladder_eur) !== null;
+    if (legacy) {
+      const threshold = value.required_return_h_pct;
+      const thresholdText = threshold === undefined ? null : percentValue(threshold);
+      for (const [key, label] of [["required_return_h", "H"], ["strong_return", "Fort"], ["exceptional_return", "Exceptionnel"]] as const) {
+        const shown = euroValue(priceLadder[key]);
+        if (shown !== null) entryPrices.push({
+          label: `Prix d’entrée · ${label}${key === "required_return_h" && thresholdText ? ` (${thresholdText})` : ""}`,
           value: shown,
         });
       }
+    } else {
+      const mappings = [
+        ["required_return_h", "price_h_eur", "H"],
+        ["strong", "price_strong_eur", "Fort"],
+        ["exceptional", "price_exceptional_eur", "Exceptionnel"],
+      ] as const;
+      for (const [thresholdKey, priceKey, label] of mappings) {
+        const threshold = percentValue(priceLadder[thresholdKey]);
+        const price = euroValue(priceLadder[priceKey]);
+        if (price !== null) entryPrices.push({
+          label: `Prix d’entrée · ${label}${threshold ? ` (${threshold})` : ""}`,
+          value: price,
+        });
+      }
+      const zone = sourceText(priceLadder.potential_orotitan_price_zone);
+      if (zone) ranges.push({ label: "Zone de prix OroTitan", value: zone });
     }
   }
 
   const referencePrice = object(value.reference_price);
-  const price = referencePrice
-    ? [displayValue(referencePrice.value), nonEmpty(referencePrice.currency), nonEmpty(referencePrice.date)]
-      .filter((part): part is string => part !== null).join(" ") || null
-    : [displayValue(value.reference_price_eur), nonEmpty(value.reference_price_date)]
-      .filter((part): part is string => part !== null).join(" ") || null;
+  const referenceAmount = referencePrice ? euroValue(referencePrice.value) : euroValue(value.reference_price_eur);
+  const referenceCurrency = referencePrice ? nonEmpty(referencePrice.currency) : null;
+  const referenceDate = referencePrice ? nonEmpty(referencePrice.date) : nonEmpty(value.reference_price_date);
+  const price = [referenceAmount,
+    referenceCurrency && referenceCurrency.toUpperCase() !== "EUR" ? referenceCurrency : null,
+    referenceDate ? `· ${referenceDate}` : null,
+  ].filter((part): part is string => part !== null).join(" ") || null;
+  const limitations = Array.isArray(value.limitations)
+    ? value.limitations.map(nonEmpty).filter((item): item is string => item !== null) : [];
+  const horizonValue = value.horizon_years;
+  const horizon = typeof horizonValue === "number" && Number.isFinite(horizonValue)
+    ? `${formatNumber(horizonValue, decimalPlaces(horizonValue))} ans` : nonEmpty(horizonValue);
 
   return {
     artifactId: artifact.artifact_id,
@@ -177,5 +245,16 @@ export function projectValuationCatalogEntry(input: {
     referencePrice: price,
     scenarios,
     ranges,
+    entryPrices,
+    reliability: nonEmpty(value.valuation_reliability),
+    horizon,
+    limitations,
   };
+}
+
+/** A discovered active Registry candidate that cannot be projected is an integrity failure, not an empty result. */
+export function requireValuationCatalogEntry(input: Parameters<typeof projectValuationCatalogEntry>[0]): ValuationCatalogEntry {
+  const entry = projectValuationCatalogEntry(input);
+  if (!entry) throw new Error("REGISTRY_CATALOG_ARTIFACT_INTEGRITY_FAILED");
+  return entry;
 }

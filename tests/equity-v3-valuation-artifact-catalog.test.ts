@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import type { ArtifactRow, StageRow } from "../lib/orotitan-equity/v3/pilotage-trusted-loader-v3-1";
 import {
   projectValuationCatalogEntry,
+  requireValuationCatalogEntry,
   isProductionRegistryReadAllowed,
   type CatalogRunRow,
   type CatalogStageRow,
@@ -71,11 +72,13 @@ function fixture(payload?: Record<string, unknown>) {
       intrinsic_value_per_share_eur: {
         bear: { min: 80.125, max: 91.5 }, base: { min: 110.25, max: 125.75 }, bull: { min: 140, max: 165 },
       },
-      primary_expected_return_pct_pa: { min: 0.08, max: 0.12 },
-      mature_normalization_return_pct_pa: { min: 0.06, max: 0.09 },
-      same_multiple_diagnostic_pct_pa: { min: 0.03, max: 0.05 },
-      price_ladder: { price_h_eur: { min: 71, max: 75 }, price_strong_eur: { min: 66, max: 70 } },
-      reference_price_eur: 100, reference_price_date: "2026-11-01",
+      primary_expected_return_pct_pa: { min: 8.125, max: 12.25 },
+      mature_normalization_return_pct_pa: { min: 6.1, max: 9.75 },
+      same_multiple_diagnostic_pct_pa: { min: 3.01, max: 5.4 },
+      price_ladder: { required_return_h: 12.5, strong: 15, exceptional: 20,
+        price_h_eur: { min: 71.125, max: 75.5 }, price_strong_eur: { min: 66, max: 70.2 } },
+      reference_price_eur: 100.125, reference_price_date: "2026-11-01",
+      valuation_reliability: "MEDIUM", horizon_years: 7.5,
       artifact: { artifact_id: artifactId, version: 2 },
     },
   };
@@ -84,9 +87,16 @@ function fixture(payload?: Record<string, unknown>) {
 test("catalog projects only a published run with an active final manifest and exact output reference", () => {
   const entry = projectValuationCatalogEntry(fixture());
   assert.ok(entry);
-  assert.deepEqual(entry.scenarios.map(row => row.value), ["80.125 – 91.5", "110.25 – 125.75", "140 – 165"]);
-  assert.equal(entry.ranges.find(row => row.label.startsWith("Rendement attendu principal"))?.value, "0.08 – 0.12");
-  assert.equal(entry.ranges.some(row => row.label.includes("Prix cible")), true);
+  assert.deepEqual(entry.scenarios.map(row => row.value), ["80,13 € – 91,50 €", "110,25 € – 125,75 €", "140,00 € – 165,00 €"]);
+  assert.equal(entry.ranges.find(row => row.label.startsWith("Rendement attendu principal"))?.value, "8,125 % – 12,25 %");
+  assert.equal(entry.referencePrice, "100,13 € · 2026-11-01");
+  assert.deepEqual(entry.entryPrices, [
+    { label: "Prix d’entrée · H (12,5 %)", value: "71,13 € – 75,50 €" },
+    { label: "Prix d’entrée · Fort (15 %)", value: "66,00 € – 70,20 €" },
+  ]);
+  assert.equal(entry.reliability, "MEDIUM");
+  assert.equal(entry.horizon, "7,5 ans");
+  assert.deepEqual(entry.limitations, []);
   assert.equal(entry.artifactVersion, 2);
 });
 
@@ -120,6 +130,12 @@ test("catalog rejects mismatched manifest bytes, valuation identity, or handoff"
   assert.equal(projectValuationCatalogEntry(noHandoff), null);
 });
 
+test("an invalid active artifact raises an integrity error instead of becoming an empty catalog result", () => {
+  const source = fixture();
+  source.artifactJson.data_cutoff = "different-cutoff";
+  assert.throws(() => requireValuationCatalogEntry(source), { message: "REGISTRY_CATALOG_ARTIFACT_INTEGRITY_FAILED" });
+});
+
 test("legacy manifest identity tuples remain bound to independently verified Registry locators", () => {
   const legacy = fixture();
   Reflect.deleteProperty(legacy.manifest.output_artifacts[0], "storage_ref");
@@ -136,10 +152,31 @@ test("catalog supports the legacy V2 point scenario shape without coercing sourc
     artifact_type: "VALUATION_ARTIFACT", version: 2, run_id: runId, stage: "DEEP_DIVE",
     data_cutoff: "2026-11-01", intrinsic_value_eur: {
       bear: "EUR 80", base: "EUR 100", bull: "EUR 120",
-    }, price_ladder_eur: { required_return_h: "EUR 75", strong_return: "EUR 70", exceptional_return: "EUR 65" },
+    }, required_return_h_pct: "15.125", valuation_reliability: "HIGH",
+    limitations: ["Synthetic limitation"],
+    price_ladder_eur: { required_return_h: "EUR 75", strong_return: "EUR 70", exceptional_return: "EUR 65" },
   });
   const entry = projectValuationCatalogEntry(source);
   assert.ok(entry);
-  assert.deepEqual(entry.scenarios.map(row => row.value), ["EUR 80", "EUR 100", "EUR 120"]);
-  assert.deepEqual(entry.ranges.map(row => row.value), ["EUR 75", "EUR 70", "EUR 65"]);
+  assert.deepEqual(entry.scenarios.map(row => row.value), ["80,00 €", "100,00 €", "120,00 €"]);
+  assert.deepEqual(entry.entryPrices, [
+    { label: "Prix d’entrée · H (15,125 %)", value: "75,00 €" },
+    { label: "Prix d’entrée · Fort", value: "70,00 €" },
+    { label: "Prix d’entrée · Exceptionnel", value: "65,00 €" },
+  ]);
+  assert.equal(entry.reliability, "HIGH");
+  assert.deepEqual(entry.limitations, ["Synthetic limitation"]);
+});
+
+test("source percentage point strings keep their precision and render as percentages", () => {
+  const source = fixture({
+    artifact_type: "VALUATION_ARTIFACT", version: 2, run_id: runId, stage: "DEEP_DIVE",
+    data_cutoff: "2026-11-01", intrinsic_value_eur: {
+      bear: "80.125", base: "100.125", bull: "120.125",
+    }, primary_expected_return_pct: "10.12500000000001",
+  });
+  const entry = projectValuationCatalogEntry(source);
+  assert.ok(entry);
+  assert.deepEqual(entry.scenarios.map(row => row.value), ["80,13 €", "100,13 €", "120,13 €"]);
+  assert.equal(entry.ranges[0].value, "10,12500000000001 %");
 });

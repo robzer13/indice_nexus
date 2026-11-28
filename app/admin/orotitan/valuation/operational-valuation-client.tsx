@@ -87,16 +87,12 @@ export function OperationalValuationClient(){
         aucun transfert vers le serveur, aucune écriture Registry ou Supabase.
       </p>
     </header>
-    <div role="note" className="rounded-xl border border-amber-700/60 bg-amber-950/25 p-4 text-sm text-amber-200">
-      <strong>ANALYSE NON CERTIFIÉE.</strong> Cette vue ne crée ni VALUATION_LOCK, ni
-      score OroTitan, ni permission de publication. Les paramètres peuvent être des hypothèses d&apos;analyste.
-    </div>
     <section aria-label="Catalogue Registry des valorisations publiées" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h2 className="text-lg font-semibold text-white">Valorisations publiées · Registry</h2>
           <p className="mt-1 max-w-3xl text-xs text-slate-400">
-            Découverte dynamique des artefacts liés au manifeste profond actif. Chaque résultat affiché a été relu au commit Git privé et contrôlé par taille, SHA-256 et Git blob SHA.
+            Historique de valorisations publiées sous l’autorité du Registry, lié au manifeste Deep Dive actif. Chaque résultat est relu au commit Git privé et contrôlé par taille, SHA-256 et Git blob SHA. Une publication historique n’est pas une nouvelle certification V3.1.
           </p>
         </div>
         <button type="button" onClick={()=>{setCatalogState("LOADING");setCatalogReload(value=>value+1);}}
@@ -104,7 +100,7 @@ export function OperationalValuationClient(){
       </div>
       {catalogState==="LOADING"&&<p className="mt-4 text-sm text-slate-400" role="status">Lecture du catalogue…</p>}
       {catalogState==="UNAVAILABLE"&&<p className="mt-4 text-sm text-amber-200" role="status">
-        Catalogue Registry indisponible dans cet environnement. L&apos;import local reste utilisable.
+        Impossible de charger ou de vérifier le catalogue Registry. Aucun artefact non vérifié n&apos;est affiché. L&apos;import local reste utilisable.
       </p>}
       {catalogState==="READY"&&catalog.length===0&&<p className="mt-4 text-sm text-slate-400">
         Aucun artefact admissible détecté. Aucun résultat n&apos;a été fabriqué.
@@ -119,7 +115,7 @@ export function OperationalValuationClient(){
         </select>
         {selectedCatalog&&<div className="mt-4 space-y-4 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
           <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-400">
-            <span>Run publié · cutoff {selectedCatalog.cutoff} · référence {selectedCatalog.referencePrice??"non renseignée"}</span>
+            <span>Valorisation historique publiée · cutoff {selectedCatalog.cutoff} · cours de référence {selectedCatalog.referencePrice??"non renseigné"}</span>
             <span>VALUATION_ARTIFACT v{selectedCatalog.artifactVersion}</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
@@ -127,11 +123,27 @@ export function OperationalValuationClient(){
               name={`Valeur intrinsèque · ${scenario.name}`} value={scenario.value}/>) }
           </div>
           {selectedCatalog.ranges.length>0&&<div>
-            <h3 className="text-sm font-semibold text-white">Fourchettes et prix cibles de l&apos;artefact</h3>
+            <h3 className="text-sm font-semibold text-white">Rendements et autres données de l&apos;artefact</h3>
             <dl className="mt-2 divide-y divide-slate-800 text-sm">
               {selectedCatalog.ranges.map((range,index)=><div key={`${range.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
                 <dt className="text-slate-400">{range.label}</dt><dd className="font-medium text-white">{range.value}</dd>
               </div>)}
+            </dl>
+          </div>}
+          {selectedCatalog.entryPrices.length>0&&<div>
+            <h3 className="text-sm font-semibold text-white">Prix d&apos;entrée par seuil de rendement source</h3>
+            <dl className="mt-2 divide-y divide-slate-800 text-sm">
+              {selectedCatalog.entryPrices.map((row,index)=><div key={`${row.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
+                <dt className="text-slate-400">{row.label}</dt><dd className="font-medium text-white">{row.value}</dd>
+              </div>)}
+            </dl>
+          </div>}
+          {(selectedCatalog.reliability||selectedCatalog.horizon||selectedCatalog.limitations.length>0)&&<div>
+            <h3 className="text-sm font-semibold text-white">Fiabilité, horizon et limites renseignés</h3>
+            <dl className="mt-2 space-y-2 text-sm">
+              {selectedCatalog.reliability&&<div className="flex justify-between gap-3"><dt className="text-slate-400">Fiabilité</dt><dd className="text-right text-white">{selectedCatalog.reliability}</dd></div>}
+              {selectedCatalog.horizon&&<div className="flex justify-between gap-3"><dt className="text-slate-400">Horizon</dt><dd className="text-right text-white">{selectedCatalog.horizon}</dd></div>}
+              {selectedCatalog.limitations.length>0&&<div><dt className="text-slate-400">Limitations</dt><ul className="mt-1 list-inside list-disc text-white">{selectedCatalog.limitations.map((item,index)=><li key={index}>{item}</li>)}</ul></div>}
             </dl>
           </div>}
           <p className="break-all text-[11px] text-slate-500">
@@ -150,6 +162,9 @@ export function OperationalValuationClient(){
       </p>
       <input id="operational-json" type="file" accept=".json,application/json" onChange={openFile}
         className="block max-w-full text-sm text-slate-200 file:mr-4 file:rounded-lg file:border-0 file:bg-cyan-400 file:px-3 file:py-2 file:font-semibold file:text-slate-950"/>
+      {data&&<div role="note" className="mt-4 rounded-xl border border-amber-700/60 bg-amber-950/25 p-4 text-sm text-amber-200">
+        <strong>ANALYSE NON CERTIFIÉE.</strong> Ce modèle analyste importé est opérationnel et non autoritatif. Cette vue ne crée ni VALUATION_LOCK, ni score OroTitan, ni permission de publication.
+      </div>}
       {filename&&<p className="mt-2 text-xs text-slate-400">Fichier ouvert : {filename}</p>}
       {error&&<p className="mt-3 text-sm text-rose-300" role="alert">{error}</p>}
     </section>
