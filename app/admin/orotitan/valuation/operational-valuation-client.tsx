@@ -7,6 +7,11 @@ import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-art
 
 const euro=(x:number)=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:2});
 const percent=(x:number)=>(x*100).toLocaleString("fr-FR",{maximumFractionDigits:2})+" %";
+type CatalogCompleteness={
+  state:"COMPLETE"|"PARTIAL"|"REJECTED_ALL"; acceptedCount:number; candidateCount:number; rejectedCount:number;
+  rejections:Array<{stage:string;code:string;count:number}>;
+  rejectedCandidates:Array<{candidateId:string;stage:string;code:string}>;
+};
 function Field({name,value}:{name:string;value:string}){
   return <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-4">
     <div className="text-xs text-slate-400">{name}</div>
@@ -16,6 +21,7 @@ function Field({name,value}:{name:string;value:string}){
 export function OperationalValuationClient(){
   const [data,setData]=useState<OperationalView|null>(null);
   const [catalog,setCatalog]=useState<ValuationCatalogEntry[]>([]);
+  const [catalogCompleteness,setCatalogCompleteness]=useState<CatalogCompleteness|null>(null);
   const [catalogState,setCatalogState]=useState<"LOADING"|"READY"|"UNAVAILABLE">("LOADING");
   const [catalogSelection,setCatalogSelection]=useState<string>("");
   const [catalogReload,setCatalogReload]=useState(0);
@@ -32,13 +38,25 @@ export function OperationalValuationClient(){
     fetch("/api/admin/orotitan/valuation/catalog",{cache:"no-store"})
       .then(async response=>{
         if(!response.ok)throw new Error("CATALOG_UNAVAILABLE");
-        const payload=await response.json() as {items?:unknown};
-        if(!Array.isArray(payload.items))throw new Error("CATALOG_INVALID");
-        return payload.items as ValuationCatalogEntry[];
+        const payload=await response.json() as {items?:unknown;completeness?:unknown};
+        if(!Array.isArray(payload.items)||!payload.completeness||typeof payload.completeness!=="object")
+          throw new Error("CATALOG_INVALID");
+        const completeness=payload.completeness as CatalogCompleteness;
+        if((completeness.state!=="COMPLETE"&&completeness.state!=="PARTIAL"&&completeness.state!=="REJECTED_ALL")||
+          !Number.isSafeInteger(completeness.acceptedCount)||completeness.acceptedCount<0||
+          !Number.isSafeInteger(completeness.candidateCount)||completeness.candidateCount<0||
+          !Number.isSafeInteger(completeness.rejectedCount)||completeness.rejectedCount<0||
+          completeness.acceptedCount+completeness.rejectedCount!==completeness.candidateCount||
+          completeness.acceptedCount!==payload.items.length||!Array.isArray(completeness.rejections)||
+          !Array.isArray(completeness.rejectedCandidates)||completeness.rejectedCandidates.some(item=>
+            !item||typeof item.candidateId!=="string"||typeof item.stage!=="string"||typeof item.code!=="string"))
+          throw new Error("CATALOG_INVALID");
+        return {items:payload.items as ValuationCatalogEntry[],completeness};
       })
-      .then(items=>{
+      .then(({items,completeness})=>{
         if(!active)return;
         setCatalog(items);
+        setCatalogCompleteness(completeness);
         setCatalogSelection(current=>current&&items.some(item=>`${item.runId}:${item.artifactId}:${item.artifactVersion}`===current)
           ?current:items[0]?`${items[0].runId}:${items[0].artifactId}:${items[0].artifactVersion}`:"");
         setCatalogState("READY");
@@ -102,7 +120,19 @@ export function OperationalValuationClient(){
       {catalogState==="UNAVAILABLE"&&<p className="mt-4 text-sm text-amber-200" role="status">
         Impossible de charger ou de vérifier le catalogue Registry. Aucun artefact non vérifié n&apos;est affiché. L&apos;import local reste utilisable.
       </p>}
-      {catalogState==="READY"&&catalog.length===0&&<p className="mt-4 text-sm text-slate-400">
+      {catalogState==="READY"&&catalogCompleteness?.state!=="COMPLETE"&&catalogCompleteness&&<div className={`mt-4 rounded-lg border p-3 text-sm ${catalogCompleteness.state==="REJECTED_ALL"?"border-rose-700/60 bg-rose-950/25 text-rose-200":"border-amber-700/60 bg-amber-950/25 text-amber-200"}`} role={catalogCompleteness.state==="REJECTED_ALL"?"alert":"status"}>
+        {catalogCompleteness.state==="REJECTED_ALL"?"Aucun artefact du catalogue n’a passé les contrôles. Le catalogue est indisponible, pas vide.":`Catalogue ${catalogCompleteness.state==="PARTIAL"?"partiel":"complet"} : ${catalogCompleteness.acceptedCount} entrée(s) vérifiée(s) sur ${catalogCompleteness.candidateCount}; ${catalogCompleteness.rejectedCount} rejetée(s).`}
+        {catalogCompleteness.state==="REJECTED_ALL"&&<p className="mt-1">0 / {catalogCompleteness.candidateCount} entrée acceptée.</p>}
+        {catalogCompleteness.state==="REJECTED_ALL"&&<p className="mt-1">Aucun résultat non vérifié n&apos;est affiché.</p>}
+        <ul className="mt-2 list-inside list-disc text-xs">{catalogCompleteness.rejections.map((item,index)=><li key={`${item.stage}-${item.code}-${index}`}>{item.stage} · {item.code} · {item.count}</li>)}</ul>
+        {catalogCompleteness.rejectedCandidates.length>0&&<details className="mt-2 text-xs">
+          <summary className="cursor-pointer">Identifiants des {catalogCompleteness.rejectedCandidates.length} entrées rejetées</summary>
+          <ul className="mt-1 max-h-48 list-inside list-disc overflow-auto">{catalogCompleteness.rejectedCandidates.map(item=><li key={`${item.candidateId}-${item.stage}-${item.code}`}>
+            <code>{item.candidateId}</code> · {item.stage} · {item.code}
+          </li>)}</ul>
+        </details>}
+      </div>}
+      {catalogState==="READY"&&catalog.length===0&&catalogCompleteness?.state==="COMPLETE"&&<p className="mt-4 text-sm text-slate-400">
         Aucun artefact admissible détecté. Aucun résultat n&apos;a été fabriqué.
       </p>}
       {catalogState==="READY"&&catalog.length>0&&<>
@@ -138,14 +168,18 @@ export function OperationalValuationClient(){
               </div>)}
             </dl>
           </div>}
-          {(selectedCatalog.reliability||selectedCatalog.horizon||selectedCatalog.limitations.length>0)&&<div>
+          <div>
             <h3 className="text-sm font-semibold text-white">Fiabilité, horizon et limites renseignés</h3>
             <dl className="mt-2 space-y-2 text-sm">
-              {selectedCatalog.reliability&&<div className="flex justify-between gap-3"><dt className="text-slate-400">Fiabilité</dt><dd className="text-right text-white">{selectedCatalog.reliability}</dd></div>}
-              {selectedCatalog.horizon&&<div className="flex justify-between gap-3"><dt className="text-slate-400">Horizon</dt><dd className="text-right text-white">{selectedCatalog.horizon}</dd></div>}
-              {selectedCatalog.limitations.length>0&&<div><dt className="text-slate-400">Limitations</dt><ul className="mt-1 list-inside list-disc text-white">{selectedCatalog.limitations.map((item,index)=><li key={index}>{item}</li>)}</ul></div>}
+              <div className="flex justify-between gap-3"><dt className="text-slate-400">Fiabilité</dt><dd className="text-right text-white">{selectedCatalog.reliability??"Non renseignée"}</dd></div>
+              <div className="flex justify-between gap-3"><dt className="text-slate-400">Horizon</dt><dd className="text-right text-white">{selectedCatalog.horizon??"Non renseigné"}</dd></div>
+              <div><dt className="text-slate-400">Limitations</dt>{selectedCatalog.limitations===null
+                ?<dd className="mt-1 text-white">Non renseignées dans l&apos;artefact.</dd>
+                :selectedCatalog.limitations.length===0
+                  ?<dd className="mt-1 text-white">Aucune limitation répertoriée dans l&apos;artefact.</dd>
+                  :<ul className="mt-1 list-inside list-disc text-white">{selectedCatalog.limitations.map((item,index)=><li key={index}>{item}</li>)}</ul>}</div>
             </dl>
-          </div>}
+          </div>
           <p className="break-all text-[11px] text-slate-500">
             Manifest {selectedCatalog.manifestId} v{selectedCatalog.manifestVersion} · SHA-256 {selectedCatalog.artifactSha256}
           </p>

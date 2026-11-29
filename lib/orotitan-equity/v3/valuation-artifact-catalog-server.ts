@@ -14,12 +14,12 @@ import {
   requireValuationCatalogEntry,
   type CatalogRunRow,
   type CatalogStageRow,
-  type ValuationCatalogEntry,
   isProductionRegistryReadAllowed,
 } from "./valuation-artifact-catalog-v1";
 import {
   createValuationCatalogDiagnostic,
   createValuationCatalogQueryDiagnostic,
+  collectValuationCatalogCandidates,
   ValuationCatalogDiagnosticError,
   type ValuationCatalogDiagnosticStage,
 } from "./valuation-catalog-diagnostics";
@@ -75,7 +75,7 @@ function isEligibleRegistryArtifact(row: CatalogArtifact): boolean {
 }
 
 /** Dynamic, read-only discovery of published and currently active valuation artifacts. */
-export async function loadValuationArtifactCatalog(): Promise<ValuationCatalogEntry[]> {
+export async function loadValuationArtifactCatalog() {
   await withCatalogDiagnostic("ADMIN_AUTH", () => requireAdminSession());
   if (!isProductionRegistryReadAllowed(process.env.VERCEL_ENV, process.env.VERCEL_PROJECT_ID)) {
     throw createValuationCatalogDiagnostic("VERCEL_GUARD", new Error("REGISTRY_CATALOG_ENVIRONMENT_NOT_AUTHORIZED"));
@@ -106,7 +106,9 @@ export async function loadValuationArtifactCatalog(): Promise<ValuationCatalogEn
     }
     if (rows.length < PAGE_SIZE) break;
   }
-  if (candidates.length === 0) return [];
+  if (candidates.length === 0) return {
+    items: [], candidateCount: 0, rejectedCount: 0, rejections: [], rejectedCandidates: [],
+  };
 
   const runIds = [...new Set(candidates.map(row => row.run_id))];
   const runs: CatalogRunRow[] = [];
@@ -160,12 +162,13 @@ export async function loadValuationArtifactCatalog(): Promise<ValuationCatalogEn
     manifestIndex.set(key, matches);
   }
 
-  const entries: ValuationCatalogEntry[] = [];
-  for (const artifact of candidates) {
+  const collection = await collectValuationCatalogCandidates(candidates, async artifact => {
     const run = runMap.get(artifact.run_id);
     const stage = stageMap.get(artifact.run_id);
     if (!run?.published_at || !stage || stage.active_manifest_artifact_id !== artifact.manifest_artifact_id ||
-        stage.active_manifest_version !== artifact.manifest_version) continue;
+        stage.active_manifest_version !== artifact.manifest_version) {
+      throw createValuationCatalogDiagnostic("VALUATION_PROJECTION", new Error("REGISTRY_CATALOG_ARTIFACT_INTEGRITY_FAILED"));
+    }
     if (manifestIndex.get(`${artifact.manifest_artifact_id}:${artifact.manifest_version}`)?.length !== 1) {
       throw createValuationCatalogDiagnostic("MANIFEST_INTEGRITY", new Error("REGISTRY_CATALOG_MANIFEST_INTEGRITY_FAILED"));
     }
@@ -178,8 +181,9 @@ export async function loadValuationArtifactCatalog(): Promise<ValuationCatalogEn
     const entry = await withCatalogDiagnostic("VALUATION_PROJECTION", () => requireValuationCatalogEntry({
       run, stage, artifact, manifestArtifact, manifest, artifactJson,
     }));
-    entries.push(entry);
-  }
-  return entries.sort((left, right) =>
+    return entry;
+  }, artifact => `${artifact.run_id}:${artifact.artifact_id}:v${artifact.version}`);
+  collection.items.sort((left, right) =>
     (right.publishedAt ?? "").localeCompare(left.publishedAt ?? "") || left.company.localeCompare(right.company));
+  return collection;
 }

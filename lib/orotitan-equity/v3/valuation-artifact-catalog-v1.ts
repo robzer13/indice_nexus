@@ -21,7 +21,7 @@ export type ValuationCatalogEntry = {
   entryPrices: Array<{ label: string; value: string }>;
   reliability: string | null;
   horizon: string | null;
-  limitations: string[];
+  limitations: string[] | null;
 };
 
 export type CatalogStageRow = StageRow & {
@@ -261,7 +261,7 @@ export function projectValuationCatalogEntry(input: {
       .filter((part): part is string => part !== null).join(" ")
     : null;
   const limitations = Array.isArray(value.limitations)
-    ? value.limitations.map(limitationText).filter((item): item is string => item !== null) : [];
+    ? value.limitations.map(limitationText).filter((item): item is string => item !== null) : null;
   const horizonValue = value.horizon_years;
   const horizon = typeof horizonValue === "number" && Number.isFinite(horizonValue)
     ? `${formatNumber(horizonValue, decimalPlaces(horizonValue))} ans` : nonEmpty(horizonValue);

@@ -103,7 +103,7 @@ test("catalog projects only a published run with an active final manifest and ex
   ]);
   assert.equal(entry.reliability, "MEDIUM");
   assert.equal(entry.horizon, "7,5 ans");
-  assert.deepEqual(entry.limitations, []);
+  assert.equal(entry.limitations, null);
   assert.equal(entry.artifactVersion, 2);
 });
 
@@ -227,4 +227,13 @@ test("catalog displays limitations supplied as code and summary objects", () => 
   const entry = projectValuationCatalogEntry(source);
   assert.ok(entry);
   assert.deepEqual(entry.limitations, ["HISTORICAL_SCOPE — Synthetic limitation summary"]);
+});
+
+test("catalog distinguishes unreported limitations from an explicit empty list", () => {
+  const source = fixture();
+  delete source.artifactJson.limitations;
+  assert.equal(projectValuationCatalogEntry(source)?.limitations, null);
+
+  source.artifactJson.limitations = [];
+  assert.deepEqual(projectValuationCatalogEntry(source)?.limitations, []);
 });
