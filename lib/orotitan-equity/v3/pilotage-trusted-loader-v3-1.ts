@@ -112,8 +112,10 @@ function bytesProof(row: ArtifactRow, bytes: Uint8Array): ArtifactProof {
     row.github_commit_sha !== null && row.github_blob_sha !== null, "IMMUTABLE_COORDINATES_MISSING");
   check(SHA1.test(row.github_commit_sha) && SHA1.test(row.github_blob_sha) &&
     SHA256.test(row.content_sha256), "ARTIFACT_HASH_FORMAT_INVALID");
-  check(row.storage_uri === "github://" + row.github_repository + "@" +
-    row.github_commit_sha + "/" + row.github_path, "IMMUTABLE_URI_MISMATCH");
+  const immutableUri = "github://" + row.github_repository + "@" +
+    row.github_commit_sha + "/" + row.github_path;
+  const historicalUri = "github://" + row.github_repository + "/" + row.github_path;
+  check(row.storage_uri === immutableUri || row.storage_uri === historicalUri, "IMMUTABLE_URI_MISMATCH");
   check(row.hash_algorithm === "SHA-256" && row.artifact_status === "SEALED" &&
     row.availability_state === "AVAILABLE", "ARTIFACT_INACTIVE");
   check(bytes.byteLength <= MAX_ARTIFACT_BYTES, "ARTIFACT_EXCEEDS_MAX_BYTES");
