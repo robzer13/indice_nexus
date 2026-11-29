@@ -9,11 +9,18 @@ import {
   type CatalogStageRow,
 } from "../lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 
-test("Production Registry catalog reads require an explicit production deployment environment", () => {
-  assert.equal(isProductionRegistryReadAllowed("production"), true);
-  assert.equal(isProductionRegistryReadAllowed("preview"), false);
-  assert.equal(isProductionRegistryReadAllowed("development"), false);
-  assert.equal(isProductionRegistryReadAllowed(undefined), false);
+test("Production Registry catalog reads require Screener project identity and production environment", () => {
+  const screenerProjectId = "prj_QcAsJTaDFVFVgrF2kMeC2vVftmhp";
+  const vnextProjectId = "prj_Lu6abXtf1EPpkOKAtHTmzVcjbImW";
+
+  assert.equal(isProductionRegistryReadAllowed("production", screenerProjectId), true);
+  assert.equal(isProductionRegistryReadAllowed("production", vnextProjectId), false, "VNext Production is denied");
+  assert.equal(isProductionRegistryReadAllowed("preview", vnextProjectId), false, "VNext Preview is denied");
+  assert.equal(isProductionRegistryReadAllowed("preview", screenerProjectId), false);
+  assert.equal(isProductionRegistryReadAllowed("production", undefined), false, "missing project identity is denied");
+  assert.equal(isProductionRegistryReadAllowed("production", ""), false);
+  assert.equal(isProductionRegistryReadAllowed("development", screenerProjectId), false);
+  assert.equal(isProductionRegistryReadAllowed(undefined, screenerProjectId), false);
 });
 
 const runId = "20000000-0000-4000-8000-000000000001";

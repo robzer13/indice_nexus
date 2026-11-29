@@ -36,9 +36,15 @@ export type CatalogRunRow = Omit<RunRow, "run_status"> & {
   issuer_name: string | null;
 };
 
-/** Production Registry reads are denied from Preview, development and unset environments. */
-export function isProductionRegistryReadAllowed(deploymentEnvironment: string | undefined): boolean {
-  return deploymentEnvironment === "production";
+/** Only the production Screener deployment may read the Production Registry catalog. */
+export const SCREENER_PRODUCTION_VERCEL_PROJECT_ID = "prj_QcAsJTaDFVFVgrF2kMeC2vVftmhp";
+
+export function isProductionRegistryReadAllowed(
+  deploymentEnvironment: string | undefined,
+  vercelProjectId: string | undefined,
+): boolean {
+  return deploymentEnvironment === "production" &&
+    vercelProjectId === SCREENER_PRODUCTION_VERCEL_PROJECT_ID;
 }
 
 function object(value: unknown): Record<string, unknown> | null {

@@ -56,7 +56,7 @@ function isEligibleRegistryArtifact(row: CatalogArtifact): boolean {
 /** Dynamic, read-only discovery of published and currently active valuation artifacts. */
 export async function loadValuationArtifactCatalog(): Promise<ValuationCatalogEntry[]> {
   await requireAdminSession();
-  if (!isProductionRegistryReadAllowed(process.env.VERCEL_ENV)) {
+  if (!isProductionRegistryReadAllowed(process.env.VERCEL_ENV, process.env.VERCEL_PROJECT_ID)) {
     throw new Error("REGISTRY_CATALOG_ENVIRONMENT_NOT_AUTHORIZED");
   }
   assertProductionUrl();
