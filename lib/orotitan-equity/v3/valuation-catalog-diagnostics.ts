@@ -131,14 +131,22 @@ export function valuationCatalogCompleteness<T>(
   };
 }
 
-const CANDIDATE_DIAGNOSTIC_STAGES = new Set<ValuationCatalogDiagnosticStage>([
-  "GITHUB_MANIFEST_READ",
-  "GITHUB_VALUATION_READ",
-  "MANIFEST_INTEGRITY",
-  "VALUATION_INTEGRITY",
-  "ARTIFACT_JSON_PARSE",
-  "VALUATION_PROJECTION",
-]);
+const RECOVERABLE_CANDIDATE_DIAGNOSTICS: Readonly<
+  Partial<Record<ValuationCatalogDiagnosticStage, ReadonlySet<ValuationCatalogDiagnosticCode>>>
+> = {
+  GITHUB_MANIFEST_READ: new Set(["GITHUB_LOCATION_INVALID", "GITHUB_OBJECT_TOO_LARGE"]),
+  GITHUB_VALUATION_READ: new Set(["GITHUB_LOCATION_INVALID", "GITHUB_OBJECT_TOO_LARGE"]),
+  MANIFEST_INTEGRITY: new Set(["MANIFEST_INTEGRITY_FAILED", "ARTIFACT_INTEGRITY_FAILED"]),
+  VALUATION_INTEGRITY: new Set(["ARTIFACT_INTEGRITY_FAILED"]),
+  ARTIFACT_JSON_PARSE: new Set(["ARTIFACT_JSON_INVALID"]),
+  VALUATION_PROJECTION: new Set(["ARTIFACT_PROJECTION_FAILED"]),
+};
+
+function isRecoverableCandidateDiagnostic(error: ValuationCatalogDiagnosticError): boolean {
+  // GitHub can return 404 for a private repository that the token cannot read,
+  // so HTTP errors remain blocking alongside explicit auth and network errors.
+  return RECOVERABLE_CANDIDATE_DIAGNOSTICS[error.stage]?.has(error.code) ?? false;
+}
 
 /**
  * Isolate a bad catalog candidate while keeping every accepted result fully
@@ -157,8 +165,7 @@ export async function collectValuationCatalogCandidates<Candidate, Item>(
     try {
       items.push(await loadCandidate(candidate));
     } catch (error) {
-      if (!(error instanceof ValuationCatalogDiagnosticError) ||
-          !CANDIDATE_DIAGNOSTIC_STAGES.has(error.stage)) throw error;
+      if (!(error instanceof ValuationCatalogDiagnosticError) || !isRecoverableCandidateDiagnostic(error)) throw error;
       rejectedCandidates.push({ candidateId: identifyCandidate(candidate), stage: error.stage, code: error.code });
       const key = `${error.stage}:${error.code}`;
       const existing = counts.get(key);

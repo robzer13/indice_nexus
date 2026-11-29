@@ -168,3 +168,48 @@ test("catalog collection does not recover from Registry, auth, or unknown failur
     /unexpected/,
   );
 });
+
+test("catalog collection requires a candidate-local stage and code pair to recover", async () => {
+  const recoverable = [
+    ["GITHUB_MANIFEST_READ", "GITHUB_LOCATION_INVALID", undefined],
+    ["GITHUB_VALUATION_READ", "GITHUB_OBJECT_TOO_LARGE", undefined],
+    ["MANIFEST_INTEGRITY", "MANIFEST_INTEGRITY_FAILED", undefined],
+    ["VALUATION_INTEGRITY", "ARTIFACT_INTEGRITY_FAILED", undefined],
+    ["ARTIFACT_JSON_PARSE", "ARTIFACT_JSON_INVALID", undefined],
+    ["VALUATION_PROJECTION", "ARTIFACT_PROJECTION_FAILED", undefined],
+  ] as const;
+
+  for (const [stage, code, httpStatus] of recoverable) {
+    const result = await collectValuationCatalogCandidates([`${stage}:${code}`], async () => {
+      throw new ValuationCatalogDiagnosticError(stage, code, httpStatus);
+    }, candidate => candidate);
+    assert.equal(result.rejectedCount, 1, `${stage}/${code} should reject only its candidate`);
+  }
+
+  const blocking = [
+    ["GITHUB_MANIFEST_READ", "GITHUB_ALLOWLIST_MISSING", undefined],
+    ["GITHUB_VALUATION_READ", "GITHUB_ALLOWLIST_INVALID", undefined],
+    ["GITHUB_MANIFEST_READ", "GITHUB_TOKEN_MISSING", undefined],
+    ["GITHUB_VALUATION_READ", "GITHUB_REPOSITORY_NOT_ALLOWED", undefined],
+    ["GITHUB_MANIFEST_READ", "GITHUB_FETCH_FAILED", undefined],
+    // GitHub may mask private-repository permissions as a 404.
+    ["GITHUB_VALUATION_READ", "GITHUB_HTTP_ERROR", 404],
+    ["GITHUB_VALUATION_READ", "GITHUB_HTTP_ERROR", 401],
+    ["GITHUB_MANIFEST_READ", "GITHUB_HTTP_ERROR", 403],
+    ["GITHUB_VALUATION_READ", "GITHUB_HTTP_ERROR", 500],
+    ["GITHUB_VALUATION_READ", "UNEXPECTED_FAILURE", undefined],
+    // A candidate-local code at the wrong stage is still a blocking failure.
+    ["VALUATION_INTEGRITY", "ARTIFACT_JSON_INVALID", undefined],
+    ["ARTIFACT_JSON_PARSE", "ARTIFACT_PROJECTION_FAILED", undefined],
+  ] as const;
+
+  for (const [stage, code, httpStatus] of blocking) {
+    await assert.rejects(
+      collectValuationCatalogCandidates([`${stage}:${code}`], async () => {
+        throw new ValuationCatalogDiagnosticError(stage, code, httpStatus);
+      }, candidate => candidate),
+      { stage, code, httpStatus },
+      `${stage}/${code} should abort collection`,
+    );
+  }
+});
