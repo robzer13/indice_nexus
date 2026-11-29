@@ -109,6 +109,16 @@ function sourceText(value: unknown): string | null {
   return null;
 }
 
+function limitationText(value: unknown): string | null {
+  if (typeof value === "string") return nonEmpty(value);
+  const limitation = object(value);
+  if (!limitation) return null;
+  const code = nonEmpty(limitation.code);
+  const summary = nonEmpty(limitation.summary);
+  if (code && summary) return `${code} — ${summary}`;
+  return summary ?? code;
+}
+
 /**
  * Projects only an active, published, byte-verified Registry valuation.
  * This does not grant V3.1 admission, certification, scoring or publication.
@@ -227,7 +237,7 @@ export function projectValuationCatalogEntry(input: {
     referenceDate ? `· ${referenceDate}` : null,
   ].filter((part): part is string => part !== null).join(" ") || null;
   const limitations = Array.isArray(value.limitations)
-    ? value.limitations.map(nonEmpty).filter((item): item is string => item !== null) : [];
+    ? value.limitations.map(limitationText).filter((item): item is string => item !== null) : [];
   const horizonValue = value.horizon_years;
   const horizon = typeof horizonValue === "number" && Number.isFinite(horizonValue)
     ? `${formatNumber(horizonValue, decimalPlaces(horizonValue))} ans` : nonEmpty(horizonValue);

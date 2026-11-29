@@ -180,3 +180,15 @@ test("source percentage point strings keep their precision and render as percent
   assert.deepEqual(entry.scenarios.map(row => row.value), ["80,13 €", "100,13 €", "120,13 €"]);
   assert.equal(entry.ranges[0].value, "10,12500000000001 %");
 });
+
+test("catalog displays limitations supplied as code and summary objects", () => {
+  const source = fixture({
+    artifact_type: "VALUATION_ARTIFACT", version: 2, run_id: runId, stage: "DEEP_DIVE",
+    data_cutoff: "2026-11-01", intrinsic_value_eur: {
+      bear: "80", base: "100", bull: "120",
+    }, limitations: [{ code: "HISTORICAL_SCOPE", summary: "Synthetic limitation summary" }],
+  });
+  const entry = projectValuationCatalogEntry(source);
+  assert.ok(entry);
+  assert.deepEqual(entry.limitations, ["HISTORICAL_SCOPE — Synthetic limitation summary"]);
+});
