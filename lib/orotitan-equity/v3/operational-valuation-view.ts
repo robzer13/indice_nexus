@@ -1,3 +1,5 @@
+import {validateShareholderCashflows,xirrAct365,type DatedCashflow} from "./operational-return-engine";
+
 /**
  * Read-only projection of analyst scenario exports.
  * Browser-only calculations; no Registry access, certification or persistence.
@@ -6,8 +8,8 @@ export type ScenarioName="BEAR"|"BASE"|"BULL";
 export const SCENARIOS:readonly ScenarioName[]=["BEAR","BASE","BULL"];
 export type ScenarioView={
   coreFairValue:number; combinedFairValue:number; coreIrr:number; combinedIrr:number;
+  coreCashflows:DatedCashflow[];combinedCashflows:DatedCashflow[];
   wacc:number; ptcNpvB:number; terminalWeight:number;
-  ladder:{ten:number;twelveFive:number;fifteen:number};
 };
 export type OperationalView={
   type:"ANALYST_SCENARIO_ONLY";certified:false;valuationLockCreated:false;
@@ -35,6 +37,15 @@ function day(v:unknown,c:string):string{
   if(!Number.isFinite(d.getTime())||d.toISOString().slice(0,10)!==v)return fail(c);
   return v;
 }
+function cashflows(value:unknown,code:string,valuationDate:string):DatedCashflow[]{
+  if(!Array.isArray(value)||value.length<2)return fail(code);
+  const flows=value.map(row=>{
+    if(!Array.isArray(row)||row.length!==2||typeof row[0]!=="string"||typeof row[1]!=="number")return fail(code);
+    return {date:day(row[0],code),amount:row[1]};
+  });
+  try{return validateShareholderCashflows(flows,valuationDate);}
+  catch{return fail(code);}
+}
 /** Never trusts a caller-supplied flag to grant authority. */
 export function projectOperationalValuation(payload:unknown):OperationalView{
   const root=record(payload,"JSON_OBJECT_REQUIRED");
@@ -50,23 +61,38 @@ export function projectOperationalValuation(payload:unknown):OperationalView{
   const obs=record(root.observations,"OBSERVATIONS_MISSING");
   const assumptions=record(root.analyst_assumptions,"ASSUMPTIONS_MISSING");
   const source=record(root.scenarios,"SCENARIOS_MISSING");
+  const referencePrice=num(obs.market_close_eur,"REFERENCE_PRICE_INVALID",.001,100000);
   const scenarios={} as Record<ScenarioName,ScenarioView>;
   for(const name of SCENARIOS){
     const s=record(source[name],"SCENARIO_MISSING_"+name);
-    const ladder=record(s.price_ladder_combined,"LADDER_MISSING_"+name);
+    const coreDetail=record(s.core_return_detail,"CORE_RETURN_DETAIL_MISSING_"+name);
+    const combinedDetail=record(s.combined_return_detail,"COMBINED_RETURN_DETAIL_MISSING_"+name);
+    const coreCashflows=cashflows(coreDetail.cashflows,"CORE_CASHFLOWS_INVALID_"+name,cutoff);
+    const combinedCashflows=cashflows(combinedDetail.cashflows,"COMBINED_CASHFLOWS_INVALID_"+name,cutoff);
+    if(Math.abs(-coreCashflows[0].amount-referencePrice)>1e-8||
+       Math.abs(-combinedCashflows[0].amount-referencePrice)>1e-8)return fail("REFERENCE_CASHFLOW_PRICE_MISMATCH_"+name);
+    const coreIrr=num(s.core_irr,"CORE_IRR_INVALID_"+name,-1,100);
+    const combinedIrr=num(s.combined_irr,"IRR_INVALID_"+name,-1,100);
+    const coreDetailIrr=num(coreDetail.xirr_5y,"CORE_DETAIL_IRR_INVALID_"+name,-1,100);
+    const combinedDetailIrr=num(combinedDetail.xirr_5y,"COMBINED_DETAIL_IRR_INVALID_"+name,-1,100);
+    let calculatedCoreIrr:number;let calculatedCombinedIrr:number;
+    try{
+      calculatedCoreIrr=xirrAct365(coreCashflows);
+      calculatedCombinedIrr=xirrAct365(combinedCashflows);
+    }catch{return fail("RETURN_XIRR_INVALID_"+name);}
+    if(Math.abs(calculatedCoreIrr-coreIrr)>1e-8||Math.abs(calculatedCoreIrr-coreDetailIrr)>1e-8)
+      return fail("CORE_RETURN_MISMATCH_"+name);
+    if(Math.abs(calculatedCombinedIrr-combinedIrr)>1e-8||Math.abs(calculatedCombinedIrr-combinedDetailIrr)>1e-8)
+      return fail("COMBINED_RETURN_MISMATCH_"+name);
     scenarios[name]={
       coreFairValue:num(s.core_fair_value_eur,"CORE_VALUE_INVALID_"+name,0),
       combinedFairValue:num(s.combined_fair_value_eur,"COMBINED_VALUE_INVALID_"+name,0),
-      coreIrr:num(s.core_irr,"CORE_IRR_INVALID_"+name,-1,100),
-      combinedIrr:num(s.combined_irr,"IRR_INVALID_"+name,-1,100),
+      coreIrr:calculatedCoreIrr,
+      combinedIrr:calculatedCombinedIrr,
+      coreCashflows,combinedCashflows,
       wacc:num(s.core_wacc,"WACC_INVALID_"+name,0,1),
       ptcNpvB:num(s.ptc_acquisition_npv_b,"PTC_NPV_INVALID_"+name),
       terminalWeight:num(s.core_terminal_pv_fraction_of_ev,"TERMINAL_INVALID_"+name,0,1),
-      ladder:{
-        ten:num(ladder["0.1"],"LADDER_10_INVALID_"+name,0),
-        twelveFive:num(ladder["0.125"],"LADDER_12_5_INVALID_"+name,0),
-        fifteen:num(ladder["0.15"],"LADDER_15_INVALID_"+name,0),
-      },
     };
   }
   const waccSensitivity:OperationalView["waccSensitivity"]=[];
@@ -85,7 +111,7 @@ export function projectOperationalValuation(payload:unknown):OperationalView{
   return {
     type:"ANALYST_SCENARIO_ONLY",certified:false,valuationLockCreated:false,
     runId:id.run_id,cutoff,calculationDate,
-    referencePrice:num(obs.market_close_eur,"REFERENCE_PRICE_INVALID",.001,100000),
+    referencePrice,
     externalSharesProxyM:num(assumptions.economic_external_shares_proxy_m,"SHARES_INVALID",.001,1e10),
     netDebtProxyB:num(assumptions.illustrative_oct_net_debt_b,"DEBT_INVALID",-1e7,1e7),
     scenarios,waccSensitivity,
