@@ -94,8 +94,11 @@ function euroValue(value: unknown): string | null {
   return low !== null && high !== null ? `${low} – ${high}` : null;
 }
 
+const SUPPORTED_REFERENCE_PRICE_CURRENCIES = new Set(["EUR", "USD", "CHF"]);
+
 function referencePriceValue(value: unknown, currency: string): string | null {
   const code = currency.trim().toUpperCase();
+  if (!SUPPORTED_REFERENCE_PRICE_CURRENCIES.has(code)) return null;
   const parsed = numeric(value);
   if (parsed === null) return null;
   try {
@@ -250,12 +253,13 @@ export function projectValuationCatalogEntry(input: {
   const referencePrice = object(value.reference_price);
   const referenceCurrency = referencePrice ? nonEmpty(referencePrice.currency) : null;
   const referenceAmount = referencePrice
-    ? referenceCurrency ? referencePriceValue(referencePrice.value, referenceCurrency) : euroValue(referencePrice.value)
+    ? referenceCurrency ? referencePriceValue(referencePrice.value, referenceCurrency) : null
     : euroValue(value.reference_price_eur);
   const referenceDate = referencePrice ? nonEmpty(referencePrice.date) : nonEmpty(value.reference_price_date);
-  const price = [referenceAmount,
-    referenceDate ? `· ${referenceDate}` : null,
-  ].filter((part): part is string => part !== null).join(" ") || null;
+  const price = referenceAmount
+    ? [referenceAmount, referenceDate ? `· ${referenceDate}` : null]
+      .filter((part): part is string => part !== null).join(" ")
+    : null;
   const limitations = Array.isArray(value.limitations)
     ? value.limitations.map(limitationText).filter((item): item is string => item !== null) : [];
   const horizonValue = value.horizon_years;

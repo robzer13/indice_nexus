@@ -123,6 +123,19 @@ test("reference prices use the declared EUR, USD, or CHF currency without conver
   }
 });
 
+test("structured reference prices without a supported declared currency are omitted with their date", () => {
+  for (const reference_price of [
+    { value: 100.125, date: "2026-11-01" },
+    { value: 100.125, currency: "GBP", date: "2026-11-01" },
+  ]) {
+    const input = fixture();
+    input.artifactJson.reference_price = reference_price;
+    const entry = projectValuationCatalogEntry(input);
+    assert.ok(entry);
+    assert.equal(entry.referencePrice, null);
+  }
+});
+
 test("catalog rejects a non-published run, non-authoritative artifact and inactive manifest", () => {
   const notPublished = fixture();
   notPublished.run.run_status = "ACTIVE";
