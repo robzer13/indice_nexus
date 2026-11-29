@@ -1,0 +1,135 @@
+import {readFileSync} from "node:fs";
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  buildDynamicModel,
+  calculateAllScenarios,
+  calculateAtEntryPrice,
+  calculateEntryPrice,
+  calculateScenario,
+  DynamicValuationError,
+  restoreHistoricalInputs,
+  xirrAct365,
+} from "../lib/orotitan-equity/v3/operational-valuation-engine";
+import {SCENARIOS} from "../lib/orotitan-equity/v3/operational-valuation-view";
+
+const modelFixture=()=>{
+  const rates={BEAR:[.04,.03,.025],BASE:[.09,.06,.2],BULL:[.13,.08,.25]} as const;
+  const scenario=(name:keyof typeof rates)=>{
+    let em=100;let ia=60;let priorRevenue=160;
+    const forecast=Array.from({length:5},(_,index)=>{
+      em*=1+rates[name][0];ia*=1+rates[name][1];
+      const revenue=em+ia;const margin=rates[name][2]+index*.002;
+      const ebit=revenue*margin;const nopat=ebit*.76;
+      const reinvestment=(revenue-priorRevenue)/1.8;const fcff=nopat-reinvestment;
+      const row={year:2027+index,cash_flow_date:`${2027+index}-12-31`,em_revenue_b:em,
+        ia_revenue_b:ia,revenue_b:revenue,ebit_margin:margin,ifrs_ebit_b:ebit,nopat_b:nopat,
+        incremental_investment_b:reinvestment,fcff_b:fcff,implied_roiic:nopat/reinvestment,
+        time_exponent:index+1,ptc_fcff_b:1+index*.1};
+      priorRevenue=revenue;
+      return row;
+    });
+    const coreFlows=[['2026-10-30',-70] as const,...[2027,2028,2029,2030,2031].map(year=>[`${year}-05-15`,2] as const),['2031-10-30',100] as const];
+    const combinedFlows=[...coreFlows.slice(0,-1),['2031-10-30',110] as const];
+    const coreIrr=xirrAct365(coreFlows);const combinedIrr=xirrAct365(combinedFlows);
+    return {
+      stub_fcff_hypothesis_b:5,core_wacc:name==="BEAR"?.09:name==="BASE"?.08:.072,
+      ptc_wacc:name==="BEAR"?.1:name==="BASE"?.085:.075,net_debt_proxy_b:15,
+      external_shares_proxy_m:1000,core_fair_value_eur:100,combined_fair_value_eur:101,
+      ptc_acquisition_npv_b:1,ptc_fair_value_adjustment_eur:1,core_irr:coreIrr,combined_irr:combinedIrr,
+      core_terminal_pv_fraction_of_ev:.7,price_ladder_combined:{"0.1":80,"0.125":75,"0.15":70},
+      core_return_detail:{exit_date:"2031-10-30",xirr_5y:coreIrr,cashflows:coreFlows},
+      combined_return_detail:{exit_date:"2031-10-30",xirr_5y:combinedIrr,cashflows:combinedFlows},forecast_fcff_b:forecast,
+    };
+  };
+  return {
+    identity:{type:"NON_AUTHORITATIVE_OPERATIONAL_ANALYST_MODEL",run_id:"00000000-0000-4000-8000-000000000001",
+      data_cutoff:"2026-10-30",valuation_date:"2026-10-30",calculation_date:"2026-11-19",
+      valuation_lock:"NOT_CREATED",registry_write:false,valuation_admission_under_v31:"NO"},
+    observations:{market_close_eur:70,FY2026_em_consensus_sales_b:100,FY2026_ia_consensus_sales_b:60,
+      FY2026_ifrs_ebit_consensus_b:25},
+    analyst_assumptions:{economic_external_shares_proxy_m:1000,illustrative_oct_net_debt_b:15,
+      ptc_ev_eur_b:20,ptc_future_close_date:"2027-09-30",estimated_dividends_paid_each_may_eur:[2,2,2,2,2]},
+    scenarios:{BEAR:scenario("BEAR"),BASE:scenario("BASE"),BULL:scenario("BULL")},
+  };
+};
+const throwsCode=(run:()=>unknown,code:string)=>assert.throws(run,(error:unknown)=>
+  error instanceof DynamicValuationError&&error.code===code);
+
+test("reconstructs five years of core FCFF from annual segment assumptions",()=>{
+  const model=buildDynamicModel(modelFixture());
+  const result=calculateAllScenarios(model).BASE;
+  assert.equal(result.forecast.length,5);
+  for(const row of result.forecast){
+    assert.ok(Math.abs(row.coreFcffB-(row.nopatB-row.reinvestmentB))<1e-12);
+    assert.ok(Math.abs(row.revenueB-row.emRevenueB-row.iaRevenueB)<1e-12);
+  }
+  assert.equal(result.forecast[0].date,"2027-12-31");
+});
+
+test("reproduces ACT/365 XIRR and converges numerically",()=>{
+  const result=xirrAct365([["2020-01-01",-100],["2021-01-01",110]]);
+  assert.ok(Math.abs(result-(1.1**(365/366)-1))<1e-12);
+  assert.ok(Number.isFinite(result));
+});
+
+test("rejects invalid inputs and requires WACC above terminal growth",()=>{
+  const model=buildDynamicModel(modelFixture());
+  const invalid={...model.scenarios.BASE,coreWacc:model.scenarios.BASE.terminalGrowth};
+  throwsCode(()=>calculateScenario(model,invalid),"WACC_MUST_EXCEED_TERMINAL_GROWTH");
+  const noReinvestment={...model.scenarios.BASE,forecast:model.scenarios.BASE.forecast.map((row,i)=>
+    i===0?{...row,salesToCapital:0}:row)};
+  throwsCode(()=>calculateScenario(model,noReinvestment),"SALES_TO_CAPITAL_0_INVALID");
+  const result=calculateAllScenarios(model).BASE;
+  throwsCode(()=>calculateAtEntryPrice(model,result,0,true),"ENTRY_PRICE_INVALID");
+  throwsCode(()=>calculateEntryPrice(model,result,Number.NaN,true),"TARGET_YIELD_INVALID");
+  throwsCode(()=>xirrAct365([["2020-01-01",-100],["2020-01-01",50]]),"XIRR_NO_CONVERGENCE");
+});
+
+test("intrinsic value responds to operating and discount assumptions, not entry price",()=>{
+  const model=buildDynamicModel(modelFixture());
+  const baseline=calculateAllScenarios(model).BASE;
+  const softerMargin={...model.scenarios.BASE,forecast:model.scenarios.BASE.forecast.map(row=>
+    ({...row,operatingMargin:row.operatingMargin-.02}))};
+  const higherTax={...model.scenarios.BASE,taxRate:model.scenarios.BASE.taxRate+.05};
+  const lowerSalesToCapital={...model.scenarios.BASE,forecast:model.scenarios.BASE.forecast.map(row=>
+    ({...row,salesToCapital:row.salesToCapital-.3}))};
+  const lowerTerminalRoiic={...model.scenarios.BASE,terminalRoiic:model.scenarios.BASE.terminalRoiic-.04};
+  const lowerWacc={...model.scenarios.BASE,coreWacc:.07};
+  const higherGrowth={...model.scenarios.BASE,terminalGrowth:.03};
+  assert.ok(calculateScenario(model,softerMargin).coreFairValue<baseline.coreFairValue);
+  assert.ok(calculateScenario(model,higherTax).coreFairValue<baseline.coreFairValue);
+  assert.ok(calculateScenario(model,lowerSalesToCapital).coreFairValue<baseline.coreFairValue);
+  assert.ok(calculateScenario(model,lowerTerminalRoiic).coreFairValue<baseline.coreFairValue);
+  assert.ok(calculateScenario(model,lowerWacc).coreFairValue>baseline.coreFairValue);
+  assert.ok(calculateScenario(model,higherGrowth).coreFairValue>baseline.coreFairValue);
+  const modelWithNewReference={...model,referencePrice:20};
+  assert.equal(calculateAllScenarios(modelWithNewReference).BASE.coreFairValue,baseline.coreFairValue);
+});
+
+test("higher purchase price lowers XIRR and higher target yield lowers entry price",()=>{
+  const model=buildDynamicModel(modelFixture());
+  const result=calculateAllScenarios(model).BASE;
+  const cheap=calculateAtEntryPrice(model,result,60,true);
+  const dear=calculateAtEntryPrice(model,result,80,true);
+  assert.ok(cheap>dear);
+  assert.ok(calculateEntryPrice(model,result,.15,true)<calculateEntryPrice(model,result,.1,true));
+});
+
+test("PTC calculations use imported FCFF and reset restores cloned historical assumptions",()=>{
+  const model=buildDynamicModel(modelFixture());
+  const result=calculateAllScenarios(model).BASE;
+  const revisedPtc={...model.scenarios.BASE,ptcWacc:.095};
+  const revised=calculateScenario(model,revisedPtc);
+  assert.notEqual(revised.ptcNpvB,result.ptcNpvB);
+  assert.deepEqual(result.forecast.map(row=>row.importedPtcFcffB),[1,1.1,1.2,1.3,1.4]);
+  const restored=restoreHistoricalInputs(model);
+  restored.scenarios.BASE.forecast[0].emGrowth+=.1;
+  assert.notEqual(restored.scenarios.BASE.forecast[0].emGrowth,model.scenarios.BASE.forecast[0].emGrowth);
+  assert.deepEqual(SCENARIOS,["BEAR","BASE","BULL"]);
+});
+
+test("the feature branch has Vercel automatic deployments disabled",()=>{
+  const config=JSON.parse(readFileSync(new URL("../vercel.json",import.meta.url),"utf8"));
+  assert.equal(config.git?.deploymentEnabled?.["feat/orotitan-p12-p13-dynamic-valuation"],false);
+});
