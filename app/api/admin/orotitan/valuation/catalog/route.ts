@@ -1,4 +1,8 @@
 import { loadValuationArtifactCatalog } from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-server";
+import {
+  createValuationCatalogDiagnostic,
+  ValuationCatalogDiagnosticError,
+} from "@/lib/orotitan-equity/v3/valuation-catalog-diagnostics";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -10,7 +14,14 @@ export async function GET() {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
-    const unauthorized = error instanceof Error && error.message === "UNAUTHORIZED";
+    const diagnostic = error instanceof ValuationCatalogDiagnosticError
+      ? error : createValuationCatalogDiagnostic("CATALOG_BUILD", error);
+    console.error("valuation_catalog_failure", {
+      stage: diagnostic.stage,
+      code: diagnostic.code,
+      ...(diagnostic.httpStatus ? { httpStatus: diagnostic.httpStatus } : {}),
+    });
+    const unauthorized = diagnostic.code === "ADMIN_UNAUTHORIZED";
     return Response.json({
       items: [],
       registryWrite: false,
