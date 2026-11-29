@@ -93,6 +93,90 @@ export class ValuationCatalogDiagnosticError extends Error {
   }
 }
 
+export type ValuationCatalogRejection = {
+  stage: ValuationCatalogDiagnosticStage;
+  code: ValuationCatalogDiagnosticCode;
+  count: number;
+};
+
+export type ValuationCatalogCollection<T> = {
+  items: T[];
+  candidateCount: number;
+  rejectedCount: number;
+  rejections: ValuationCatalogRejection[];
+  rejectedCandidates: Array<{ candidateId: string; stage: ValuationCatalogDiagnosticStage; code: ValuationCatalogDiagnosticCode }>;
+};
+
+export type ValuationCatalogCompleteness = {
+  state: "COMPLETE" | "PARTIAL" | "REJECTED_ALL";
+  acceptedCount: number;
+  candidateCount: number;
+  rejectedCount: number;
+  rejections: ValuationCatalogRejection[];
+  rejectedCandidates: ValuationCatalogCollection<unknown>["rejectedCandidates"];
+};
+
+export function valuationCatalogCompleteness<T>(
+  collection: ValuationCatalogCollection<T>,
+): ValuationCatalogCompleteness {
+  const acceptedCount = collection.items.length;
+  return {
+    state: acceptedCount === 0 && collection.candidateCount > 0 ? "REJECTED_ALL"
+      : collection.rejectedCount > 0 ? "PARTIAL" : "COMPLETE",
+    acceptedCount,
+    candidateCount: collection.candidateCount,
+    rejectedCount: collection.rejectedCount,
+    rejections: collection.rejections,
+    rejectedCandidates: collection.rejectedCandidates,
+  };
+}
+
+const CANDIDATE_DIAGNOSTIC_STAGES = new Set<ValuationCatalogDiagnosticStage>([
+  "GITHUB_MANIFEST_READ",
+  "GITHUB_VALUATION_READ",
+  "MANIFEST_INTEGRITY",
+  "VALUATION_INTEGRITY",
+  "ARTIFACT_JSON_PARSE",
+  "VALUATION_PROJECTION",
+]);
+
+/**
+ * Isolate a bad catalog candidate while keeping every accepted result fully
+ * verified. Only allowlisted candidate-local diagnostics are recoverable;
+ * auth, environment, Registry query, and unexpected failures still abort.
+ */
+export async function collectValuationCatalogCandidates<Candidate, Item>(
+  candidates: readonly Candidate[],
+  loadCandidate: (candidate: Candidate) => Promise<Item>,
+  identifyCandidate: (candidate: Candidate) => string,
+): Promise<ValuationCatalogCollection<Item>> {
+  const items: Item[] = [];
+  const counts = new Map<string, ValuationCatalogRejection>();
+  const rejectedCandidates: ValuationCatalogCollection<unknown>["rejectedCandidates"] = [];
+  for (const candidate of candidates) {
+    try {
+      items.push(await loadCandidate(candidate));
+    } catch (error) {
+      if (!(error instanceof ValuationCatalogDiagnosticError) ||
+          !CANDIDATE_DIAGNOSTIC_STAGES.has(error.stage)) throw error;
+      rejectedCandidates.push({ candidateId: identifyCandidate(candidate), stage: error.stage, code: error.code });
+      const key = `${error.stage}:${error.code}`;
+      const existing = counts.get(key);
+      if (existing) existing.count += 1;
+      else counts.set(key, { stage: error.stage, code: error.code, count: 1 });
+    }
+  }
+  const rejections = [...counts.values()].sort((left, right) =>
+    left.stage.localeCompare(right.stage) || left.code.localeCompare(right.code));
+  return {
+    items,
+    candidateCount: candidates.length,
+    rejectedCount: rejections.reduce((sum, rejection) => sum + rejection.count, 0),
+    rejections,
+    rejectedCandidates,
+  };
+}
+
 function statusOf(error: unknown): number | undefined {
   if (!error || typeof error !== "object" || !("status" in error)) return undefined;
   const status = (error as { status?: unknown }).status;

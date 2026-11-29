@@ -2,6 +2,7 @@ import { loadValuationArtifactCatalog } from "@/lib/orotitan-equity/v3/valuation
 import {
   createValuationCatalogDiagnostic,
   ValuationCatalogDiagnosticError,
+  valuationCatalogCompleteness,
 } from "@/lib/orotitan-equity/v3/valuation-catalog-diagnostics";
 
 export const dynamic = "force-dynamic";
@@ -9,8 +10,13 @@ export const runtime = "nodejs";
 
 export async function GET() {
   try {
-    const items = await loadValuationArtifactCatalog();
-    return Response.json({ items, registryWrite: false, publicationAuthorized: false }, {
+    const catalog = await loadValuationArtifactCatalog();
+    return Response.json({
+      items: catalog.items,
+      completeness: valuationCatalogCompleteness(catalog),
+      registryWrite: false,
+      publicationAuthorized: false,
+    }, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {
