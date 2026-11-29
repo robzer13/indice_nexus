@@ -107,6 +107,22 @@ test("catalog projects only a published run with an active final manifest and ex
   assert.equal(entry.artifactVersion, 2);
 });
 
+test("reference prices use the declared EUR, USD, or CHF currency without conversion", () => {
+  const cases = [
+    { currency: "EUR", expected: "100,13 € · 2026-11-01" },
+    { currency: "USD", expected: "100,13 $US · 2026-11-01" },
+    { currency: "CHF", expected: "100,13 CHF · 2026-11-01" },
+  ];
+
+  for (const { currency, expected } of cases) {
+    const input = fixture();
+    input.artifactJson.reference_price = { value: 100.125, currency, date: "2026-11-01" };
+    const entry = projectValuationCatalogEntry(input);
+    assert.ok(entry);
+    assert.equal(entry.referencePrice, expected, `${currency} reference price`);
+  }
+});
+
 test("catalog rejects a non-published run, non-authoritative artifact and inactive manifest", () => {
   const notPublished = fixture();
   notPublished.run.run_status = "ACTIVE";

@@ -94,6 +94,19 @@ function euroValue(value: unknown): string | null {
   return low !== null && high !== null ? `${low} – ${high}` : null;
 }
 
+function referencePriceValue(value: unknown, currency: string): string | null {
+  const code = currency.trim().toUpperCase();
+  const parsed = numeric(value);
+  if (parsed === null) return null;
+  try {
+    return new Intl.NumberFormat("fr-FR", {
+      style: "currency", currency: code, minimumFractionDigits: 2, maximumFractionDigits: 2,
+    }).format(parsed);
+  } catch {
+    return null;
+  }
+}
+
 /** Source fields in these V2 artifacts are percentage points, not fractional ratios. */
 function percentValue(value: unknown): string | null {
   if (typeof value === "string" && !/^\s*-?\d+(?:\.\d+)?\s*%?\s*$/.test(value)) return nonEmpty(value);
@@ -235,11 +248,12 @@ export function projectValuationCatalogEntry(input: {
   }
 
   const referencePrice = object(value.reference_price);
-  const referenceAmount = referencePrice ? euroValue(referencePrice.value) : euroValue(value.reference_price_eur);
   const referenceCurrency = referencePrice ? nonEmpty(referencePrice.currency) : null;
+  const referenceAmount = referencePrice
+    ? referenceCurrency ? referencePriceValue(referencePrice.value, referenceCurrency) : euroValue(referencePrice.value)
+    : euroValue(value.reference_price_eur);
   const referenceDate = referencePrice ? nonEmpty(referencePrice.date) : nonEmpty(value.reference_price_date);
   const price = [referenceAmount,
-    referenceCurrency && referenceCurrency.toUpperCase() !== "EUR" ? referenceCurrency : null,
     referenceDate ? `· ${referenceDate}` : null,
   ].filter((part): part is string => part !== null).join(" ") || null;
   const limitations = Array.isArray(value.limitations)
