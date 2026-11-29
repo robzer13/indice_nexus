@@ -1,8 +1,9 @@
 "use client";
 import Link from "next/link";
-import {useRef,useState,type ChangeEvent} from "react";
+import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import {projectOperationalValuation,OperationalValuationInputError,SCENARIOS,
   upsideToFairValue,type OperationalView,type ScenarioName} from "@/lib/orotitan-equity/v3/operational-valuation-view";
+import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 
 const euro=(x:number)=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:2});
 const percent=(x:number)=>(x*100).toLocaleString("fr-FR",{maximumFractionDigits:2})+" %";
@@ -14,6 +15,10 @@ function Field({name,value}:{name:string;value:string}){
 }
 export function OperationalValuationClient(){
   const [data,setData]=useState<OperationalView|null>(null);
+  const [catalog,setCatalog]=useState<ValuationCatalogEntry[]>([]);
+  const [catalogState,setCatalogState]=useState<"LOADING"|"READY"|"UNAVAILABLE">("LOADING");
+  const [catalogSelection,setCatalogSelection]=useState<string>("");
+  const [catalogReload,setCatalogReload]=useState(0);
   const [filename,setFilename]=useState("");
   const [error,setError]=useState("");
   const [name,setName]=useState<ScenarioName>("BASE");
@@ -21,6 +26,26 @@ export function OperationalValuationClient(){
   const [priceInput,setPriceInput]=useState("");
   // Latest-selection wins even if File.text() resolves out of order.
   const selectionGeneration=useRef(0);
+
+  useEffect(()=>{
+    let active=true;
+    fetch("/api/admin/orotitan/valuation/catalog",{cache:"no-store"})
+      .then(async response=>{
+        if(!response.ok)throw new Error("CATALOG_UNAVAILABLE");
+        const payload=await response.json() as {items?:unknown};
+        if(!Array.isArray(payload.items))throw new Error("CATALOG_INVALID");
+        return payload.items as ValuationCatalogEntry[];
+      })
+      .then(items=>{
+        if(!active)return;
+        setCatalog(items);
+        setCatalogSelection(current=>current&&items.some(item=>`${item.runId}:${item.artifactId}:${item.artifactVersion}`===current)
+          ?current:items[0]?`${items[0].runId}:${items[0].artifactId}:${items[0].artifactVersion}`:"");
+        setCatalogState("READY");
+      })
+      .catch(()=>{if(active)setCatalogState("UNAVAILABLE");});
+    return()=>{active=false;};
+  },[catalogReload]);
 
   async function openFile(event:ChangeEvent<HTMLInputElement>){
     const file=event.target.files?.[0];event.target.value="";
@@ -50,6 +75,7 @@ export function OperationalValuationClient(){
   const waccRows=data?.waccSensitivity
     .filter(row=>Math.abs(row.terminalGrowth-.025)<1e-9)
     .sort((a,b)=>a.wacc-b.wacc)??[];
+  const selectedCatalog=catalog.find(item=>`${item.runId}:${item.artifactId}:${item.artifactVersion}`===catalogSelection)??null;
 
   return <main className="mx-auto max-w-6xl space-y-6 px-5 py-8">
     <header className="space-y-2">
@@ -61,10 +87,71 @@ export function OperationalValuationClient(){
         aucun transfert vers le serveur, aucune écriture Registry ou Supabase.
       </p>
     </header>
-    <div role="note" className="rounded-xl border border-amber-700/60 bg-amber-950/25 p-4 text-sm text-amber-200">
-      <strong>ANALYSE NON CERTIFIÉE.</strong> Cette vue ne crée ni VALUATION_LOCK, ni
-      score OroTitan, ni permission de publication. Les paramètres peuvent être des hypothèses d&apos;analyste.
-    </div>
+    <section aria-label="Catalogue Registry des valorisations publiées" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-white">Valorisations publiées · Registry</h2>
+          <p className="mt-1 max-w-3xl text-xs text-slate-400">
+            Historique de valorisations publiées sous l’autorité du Registry, lié au manifeste Deep Dive actif. Chaque résultat est relu au commit Git privé et contrôlé par taille, SHA-256 et Git blob SHA. Une publication historique n’est pas une nouvelle certification V3.1.
+          </p>
+        </div>
+        <button type="button" onClick={()=>{setCatalogState("LOADING");setCatalogReload(value=>value+1);}}
+          className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200">Actualiser</button>
+      </div>
+      {catalogState==="LOADING"&&<p className="mt-4 text-sm text-slate-400" role="status">Lecture du catalogue…</p>}
+      {catalogState==="UNAVAILABLE"&&<p className="mt-4 text-sm text-amber-200" role="status">
+        Impossible de charger ou de vérifier le catalogue Registry. Aucun artefact non vérifié n&apos;est affiché. L&apos;import local reste utilisable.
+      </p>}
+      {catalogState==="READY"&&catalog.length===0&&<p className="mt-4 text-sm text-slate-400">
+        Aucun artefact admissible détecté. Aucun résultat n&apos;a été fabriqué.
+      </p>}
+      {catalogState==="READY"&&catalog.length>0&&<>
+        <label htmlFor="registry-valuation-run" className="mt-4 block text-sm text-slate-300">Société publiée</label>
+        <select id="registry-valuation-run" value={catalogSelection} onChange={event=>setCatalogSelection(event.target.value)}
+          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm text-white">
+          {catalog.map(item=><option key={`${item.runId}:${item.artifactId}:${item.artifactVersion}`} value={`${item.runId}:${item.artifactId}:${item.artifactVersion}`}>
+            {item.company} · {item.cutoff} · v{item.artifactVersion}
+          </option>)}
+        </select>
+        {selectedCatalog&&<div className="mt-4 space-y-4 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
+          <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-400">
+            <span>Valorisation historique publiée · cutoff {selectedCatalog.cutoff} · cours de référence {selectedCatalog.referencePrice??"non renseigné"}</span>
+            <span>VALUATION_ARTIFACT v{selectedCatalog.artifactVersion}</span>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {selectedCatalog.scenarios.map(scenario=><Field key={scenario.name}
+              name={`Valeur intrinsèque · ${scenario.name}`} value={scenario.value}/>) }
+          </div>
+          {selectedCatalog.ranges.length>0&&<div>
+            <h3 className="text-sm font-semibold text-white">Rendements et autres données de l&apos;artefact</h3>
+            <dl className="mt-2 divide-y divide-slate-800 text-sm">
+              {selectedCatalog.ranges.map((range,index)=><div key={`${range.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
+                <dt className="text-slate-400">{range.label}</dt><dd className="font-medium text-white">{range.value}</dd>
+              </div>)}
+            </dl>
+          </div>}
+          {selectedCatalog.entryPrices.length>0&&<div>
+            <h3 className="text-sm font-semibold text-white">Prix d&apos;entrée par seuil de rendement source</h3>
+            <dl className="mt-2 divide-y divide-slate-800 text-sm">
+              {selectedCatalog.entryPrices.map((row,index)=><div key={`${row.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
+                <dt className="text-slate-400">{row.label}</dt><dd className="font-medium text-white">{row.value}</dd>
+              </div>)}
+            </dl>
+          </div>}
+          {(selectedCatalog.reliability||selectedCatalog.horizon||selectedCatalog.limitations.length>0)&&<div>
+            <h3 className="text-sm font-semibold text-white">Fiabilité, horizon et limites renseignés</h3>
+            <dl className="mt-2 space-y-2 text-sm">
+              {selectedCatalog.reliability&&<div className="flex justify-between gap-3"><dt className="text-slate-400">Fiabilité</dt><dd className="text-right text-white">{selectedCatalog.reliability}</dd></div>}
+              {selectedCatalog.horizon&&<div className="flex justify-between gap-3"><dt className="text-slate-400">Horizon</dt><dd className="text-right text-white">{selectedCatalog.horizon}</dd></div>}
+              {selectedCatalog.limitations.length>0&&<div><dt className="text-slate-400">Limitations</dt><ul className="mt-1 list-inside list-disc text-white">{selectedCatalog.limitations.map((item,index)=><li key={index}>{item}</li>)}</ul></div>}
+            </dl>
+          </div>}
+          <p className="break-all text-[11px] text-slate-500">
+            Manifest {selectedCatalog.manifestId} v{selectedCatalog.manifestVersion} · SHA-256 {selectedCatalog.artifactSha256}
+          </p>
+        </div>}
+      </>}
+    </section>
     <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
       <label htmlFor="operational-json" className="block text-sm font-semibold text-white">
         Ouvrir un résultat JSON de valorisation opérationnelle
@@ -75,6 +162,9 @@ export function OperationalValuationClient(){
       </p>
       <input id="operational-json" type="file" accept=".json,application/json" onChange={openFile}
         className="block max-w-full text-sm text-slate-200 file:mr-4 file:rounded-lg file:border-0 file:bg-cyan-400 file:px-3 file:py-2 file:font-semibold file:text-slate-950"/>
+      {data&&<div role="note" className="mt-4 rounded-xl border border-amber-700/60 bg-amber-950/25 p-4 text-sm text-amber-200">
+        <strong>ANALYSE NON CERTIFIÉE.</strong> Ce modèle analyste importé est opérationnel et non autoritatif. Cette vue ne crée ni VALUATION_LOCK, ni score OroTitan, ni permission de publication.
+      </div>}
       {filename&&<p className="mt-2 text-xs text-slate-400">Fichier ouvert : {filename}</p>}
       {error&&<p className="mt-3 text-sm text-rose-300" role="alert">{error}</p>}
     </section>

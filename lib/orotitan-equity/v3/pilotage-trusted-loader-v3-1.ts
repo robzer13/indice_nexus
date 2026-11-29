@@ -154,6 +154,24 @@ function matchingOutput(ref: unknown, row: ArtifactRow): boolean {
     (store.blob_sha === undefined || store.blob_sha === row.github_blob_sha) &&
     (store.storage_uri === undefined || store.storage_uri === row.storage_uri);
 }
+
+/** Shared exact-byte proof for other read-only Registry projections. */
+export function verifyRegisteredArtifactBytes(row: ArtifactRow, bytes: Uint8Array): ArtifactProof {
+  return bytesProof(row, bytes);
+}
+
+/** A Registry manifest must name the exact registered identity and locator. */
+export function manifestOutputReferencesArtifact(ref: unknown, row: ArtifactRow): boolean {
+  if (matchingOutput(ref, row)) return true;
+  // Historical V1 manifests carry the exact artifact identity/content tuple but
+  // predate locator fields. The Registry row still supplies the immutable
+  // locator, which is independently byte-verified by bytesProof before use.
+  if (!isObject(ref) || Object.prototype.hasOwnProperty.call(ref, "storage_ref")) return false;
+  return ref.artifact_id === row.artifact_id && ref.version === row.version &&
+    ref.artifact_type === row.artifact_type && ref.content_sha256 === row.content_sha256 &&
+    ref.authority_class === row.authority_class && ref.media_type === row.media_type &&
+    ref.size_bytes === row.size_bytes;
+}
 /**
  * The frozen V3.1 pack has two legitimate RAW_CANONICAL_V1 locator extensions
  * that the legacy V1 stage-manifest JSON schema does not describe.

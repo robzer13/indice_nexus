@@ -84,6 +84,11 @@ async function fetchImmutableGithubBytes(row: ArtifactRow): Promise<Uint8Array> 
   return bytes;
 }
 
+/** Read-only entry to the same allow-listed, immutable GitHub byte reader used by D2. */
+export async function readServerImmutableArtifactBytes(row: ArtifactRow): Promise<Uint8Array> {
+  return fetchImmutableGithubBytes(row);
+}
+
 type DbClient = ReturnType<typeof createServerSupabaseClient>;
 
 export function createServerPilotageReadPort(client: DbClient): TrustedPilotagePort {
@@ -131,7 +136,7 @@ export function createServerPilotageReadPort(client: DbClient): TrustedPilotageP
       if (error) throw new TrustedLoaderError("D5_SNAPSHOT_QUERY_FAILED");
       return data as D5SnapshotRow | null;
     },
-    readImmutableBytes: fetchImmutableGithubBytes,
+    readImmutableBytes: readServerImmutableArtifactBytes,
   };
 }
 
