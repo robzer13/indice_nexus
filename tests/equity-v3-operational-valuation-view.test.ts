@@ -5,7 +5,8 @@ import {projectOperationalValuation,OperationalValuationInputError,upsideToFairV
 const s=()=>({
   core_fair_value_eur:100,combined_fair_value_eur:94,core_irr:.05,combined_irr:.04,
   core_wacc:.08,ptc_acquisition_npv_b:-.9,core_terminal_pv_fraction_of_ev:.75,
-  price_ladder_combined:{"0.1":80,"0.125":72,"0.15":65},
+  core_return_detail:{cashflows:[["2026-10-30",-110],["2027-10-30",115.5]],xirr_5y:.05},
+  combined_return_detail:{cashflows:[["2026-10-30",-110],["2027-10-30",114.4]],xirr_5y:.04},
 });
 const fixture=()=>({
   identity:{type:"NON_AUTHORITATIVE_OPERATIONAL_ANALYST_MODEL",
@@ -25,6 +26,8 @@ const rejects=(input:unknown,code:string)=>assert.throws(
 test("renders generic three-scenario model, never grants certification",()=>{
   const x=projectOperationalValuation(fixture());
   assert.equal(x.scenarios.BASE.combinedFairValue,94);
+  assert.ok(Math.abs(x.scenarios.BASE.coreIrr-.05)<1e-12);
+  assert.equal(x.scenarios.BASE.coreCashflows.length,2);
   assert.equal(x.certified,false);assert.equal(x.valuationLockCreated,false);
   assert.equal(x.waccSensitivity.length,1);
 });
@@ -55,6 +58,14 @@ test("rejects invalid share proxy and negative reference price",()=>{
 test("rejects sensitivity overflow",()=>{
   const x=fixture();x.sensitivity_base_wacc_terminal[0].combined_fair_value_eur=NaN;
   rejects(x,"SENSITIVITY_VALUE_INVALID");
+});
+test("requires dated shareholder cashflows from the valuation date and reconciles the stated return",()=>{
+  const x=fixture();x.scenarios.BASE.core_return_detail.cashflows[1][0]="2026-10-30";
+  rejects(x,"CORE_CASHFLOWS_INVALID_BASE");
+  const y=fixture();y.scenarios.BULL.combined_irr=.05;
+  rejects(y,"COMBINED_RETURN_MISMATCH_BULL");
+  const z=fixture();z.scenarios.BASE.core_return_detail.cashflows[0][1]=-100;
+  rejects(z,"REFERENCE_CASHFLOW_PRICE_MISMATCH_BASE");
 });
 test("allows hypothetical purchase-price upside but not invented IRR",()=>{
   assert.ok(Math.abs((upsideToFairValue(94,80)??0)-.175)<1e-12);

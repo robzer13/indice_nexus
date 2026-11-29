@@ -3,6 +3,7 @@ import Link from "next/link";
 import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import {projectOperationalValuation,OperationalValuationInputError,SCENARIOS,
   upsideToFairValue,type OperationalView,type ScenarioName} from "@/lib/orotitan-equity/v3/operational-valuation-view";
+import {entryPriceForTargetReturn,marginOfSafety,xirrAtPurchasePrice} from "@/lib/orotitan-equity/v3/operational-return-engine";
 import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 
 const euro=(x:number)=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:2});
@@ -18,6 +19,9 @@ function Field({name,value}:{name:string;value:string}){
     <div className="mt-2 text-xl font-semibold text-white">{value}</div>
   </div>;
 }
+function safeCalculation(run:()=>number):number|null{
+  try{const value=run();return Number.isFinite(value)?value:null;}catch{return null;}
+}
 export function OperationalValuationClient(){
   const [data,setData]=useState<OperationalView|null>(null);
   const [catalog,setCatalog]=useState<ValuationCatalogEntry[]>([]);
@@ -30,6 +34,7 @@ export function OperationalValuationClient(){
   const [name,setName]=useState<ScenarioName>("BASE");
   const [ptc,setPtc]=useState(true);
   const [priceInput,setPriceInput]=useState("");
+  const [targetReturnInput,setTargetReturnInput]=useState("12.5");
   // Latest-selection wins even if File.text() resolves out of order.
   const selectionGeneration=useRef(0);
 
@@ -77,7 +82,7 @@ export function OperationalValuationClient(){
       const fileContents=await file.text();
       if(generation!==selectionGeneration.current)return;
       const parsed=projectOperationalValuation(JSON.parse(fileContents) as unknown);
-      setData(parsed);setFilename(file.name);setName("BASE");setPtc(true);
+      setData(parsed);setFilename(file.name);setName("BASE");setPtc(true);setTargetReturnInput("12.5");
       setPriceInput(String(parsed.referencePrice));
     }catch(err){
       if(generation!==selectionGeneration.current)return;
@@ -88,8 +93,17 @@ export function OperationalValuationClient(){
   const selected=data?.scenarios[name];
   const fair=selected?(ptc?selected.combinedFairValue:selected.coreFairValue):null;
   const price=Number(priceInput);
-  const validPrice=priceInput.trim()!==""&&Number.isFinite(price)&&price>0;
+  const validPrice=priceInput.trim()!==""&&Number.isFinite(price)&&price>0&&price<=100000;
   const upside=fair===null||!validPrice?null:upsideToFairValue(fair,price);
+  const safety=fair===null||!validPrice?null:marginOfSafety(fair,price);
+  const targetReturnPercent=Number(targetReturnInput);
+  const validTarget=targetReturnInput.trim()!==""&&Number.isFinite(targetReturnPercent)&&
+    targetReturnPercent>=0&&targetReturnPercent<=1000;
+  const selectedCashflows=selected?(ptc?selected.combinedCashflows:selected.coreCashflows):null;
+  const simulatedIrr=selectedCashflows&&validPrice?
+    safeCalculation(()=>xirrAtPurchasePrice(selectedCashflows,price)):null;
+  const targetEntryPrice=selectedCashflows&&validTarget?
+    safeCalculation(()=>entryPriceForTargetReturn(selectedCashflows,targetReturnPercent/100)):null;
   const waccRows=data?.waccSensitivity
     .filter(row=>Math.abs(row.terminalGrowth-.025)<1e-9)
     .sort((a,b)=>a.wacc-b.wacc)??[];
@@ -220,11 +234,12 @@ export function OperationalValuationClient(){
           {s}
         </button>)}
       </nav>
-      <section aria-label="Indicateurs" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section aria-label="Indicateurs" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
         <Field name="Cours historique au cutoff" value={euro(data.referencePrice)}/>
         <Field name="Juste valeur indicative" value={euro(fair)}/>
-        <Field name="Potentiel au cours de référence" value={percent(fair/data.referencePrice-1)}/>
-        <Field name="TRI 5 ans · prix de référence" value={percent(ptc?selected.combinedIrr:selected.coreIrr)}/>
+        <Field name="Potentiel au prix simulé" value={upside===null?"Prix invalide":percent(upside)}/>
+        <Field name="Marge de sécurité" value={safety===null?"Prix invalide":percent(safety)}/>
+        <Field name="TRI recalculé · ACT/365" value={simulatedIrr===null?"Prix invalide":percent(simulatedIrr)}/>
       </section>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
@@ -245,27 +260,38 @@ export function OperationalValuationClient(){
         </section>
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
           <h2 className="mb-1 text-lg font-semibold text-white">Simuler un prix d&apos;entrée</h2>
-          <p className="mb-3 text-xs text-slate-400">Potentiel par rapport à la juste valeur du scénario, sans recalculer son TRI historique.</p>
-          <label htmlFor="test-entry" className="block text-sm text-slate-300">Prix hypothétique (€/action)</label>
-          <input id="test-entry" type="number" min="0.01" step="0.01" value={priceInput}
+          <p className="mb-3 text-xs text-slate-400">Le prix change le TRI calculé sur les flux actionnaires datés du modèle.</p>
+          <label htmlFor="test-entry" className="block text-sm text-slate-300">Prix d&apos;achat hypothétique (€/action)</label>
+          <input id="test-entry" type="number" min="0.01" max="100000" step="0.01" value={priceInput}
             onChange={e=>setPriceInput(e.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 text-lg text-white"/>
-          <p className="mt-4 text-sm text-slate-300">Potentiel : <strong className="text-xl text-white">
-            {upside===null?"Prix invalide":percent(upside)}
+          <label htmlFor="target-return" className="mt-4 block text-sm text-slate-300">Rendement annuel cible (ACT/365, %)</label>
+          <input id="target-return" type="number" min="0" max="1000" step="0.1" value={targetReturnInput}
+            onChange={e=>setTargetReturnInput(e.target.value)}
+            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 text-lg text-white"/>
+          <p className="mt-4 text-sm text-slate-300">TRI au prix simulé : <strong className="text-xl text-white">
+            {simulatedIrr===null?(validPrice?"TRI non convergent":"Prix invalide"):percent(simulatedIrr)}
           </strong></p>
-          <p className="mt-2 text-xs text-amber-200">
-            Le TRI affiché en haut reste calculé au cours de référence historique.
+          <p className="mt-2 text-sm text-slate-300">Prix d&apos;entrée au rendement cible : <strong className="text-xl text-white">
+            {targetEntryPrice===null?"Rendement cible invalide":euro(targetEntryPrice)}
+          </strong></p>
+          <p className="mt-3 text-xs text-amber-200">
+            Simulation au {data.cutoff} : le prix hypothétique historique ne représente pas un achat aujourd&apos;hui ni un investissement réalisé.
           </p>
         </section>
       </div>
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="text-lg font-semibold text-white">Prix d&apos;entrée conditionnels avec PTC</h2>
+          <h2 className="text-lg font-semibold text-white">Prix d&apos;entrée actualisés des flux</h2>
+          <p className="mt-1 text-xs text-slate-400">Flux du scénario {name} {ptc?"avec PTC":"sans PTC"}, actualisés à la date de valorisation {data.cutoff}.</p>
           <table className="mt-3 w-full text-sm">
             <thead className="text-slate-400"><tr><th className="py-2 text-left">TRI cible</th><th className="py-2 text-right">Prix maximal</th></tr></thead>
             <tbody className="divide-y divide-slate-800 text-slate-100">
-              {([["10 %",selected.ladder.ten],["12,5 %",selected.ladder.twelveFive],["15 %",selected.ladder.fifteen]] as const)
-                .map(([k,v])=><tr key={k}><td className="py-3">{k}</td><td className="py-3 text-right font-semibold">{euro(v)}</td></tr>)}
+              {([.1,.125,.15] as const).map(rate=><tr key={rate}>
+                <td className="py-3">{percent(rate)}</td>
+                <td className="py-3 text-right font-semibold">{safeCalculation(()=>entryPriceForTargetReturn(selectedCashflows??[],rate))===null
+                  ?"Non calculable":euro(safeCalculation(()=>entryPriceForTargetReturn(selectedCashflows??[],rate))!)}</td>
+              </tr>)}
             </tbody>
           </table>
         </section>
@@ -293,7 +319,7 @@ export function OperationalValuationClient(){
           <div className="mt-1 font-semibold text-white">{euro(r.combinedFairValue)}</div>
         </div>)}</div>
       </section>}
-      <p className="text-xs text-slate-500">Analyste, non autoritatif · calcul : {data.calculationDate} · lecture locale. Aucun score ni gate modifié.</p>
+      <p className="text-xs text-slate-500">Modèle analyste, non certifié · valorisation : {data.cutoff} · calcul source : {data.calculationDate}. PTC reste l&apos;option de scénario du fichier; aucun flux amont n&apos;est reconstruit. Aucun score ou gate Registry n&apos;est modifié.</p>
     </>:<p className="text-sm text-slate-500">Charge un fichier JSON de valorisation pour afficher ses résultats, sans import en base.</p>}
   </main>;
 }
