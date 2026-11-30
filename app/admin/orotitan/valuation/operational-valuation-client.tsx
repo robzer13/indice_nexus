@@ -8,6 +8,7 @@ import {calculateAllScenarios,calculateAtEntryPrice,calculateEntryPrice,DynamicV
 import {entryPriceForTargetReturn,xirrAtPurchasePrice} from "@/lib/orotitan-equity/v3/operational-return-engine";
 import {LatestImportGuard,parseOperationalImport,sha256Hex} from "@/lib/orotitan-equity/v3/operational-import";
 import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
+import {latestCompanyValuation,VALUATION_COCKPIT_COMPANIES,type ValuationCockpitCompany} from "@/lib/orotitan-equity/v3/valuation-cockpit";
 
 const euro=(x:number)=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:2});
 const percent=(x:number)=>(x*100).toLocaleString("fr-FR",{maximumFractionDigits:2})+" %";
@@ -36,7 +37,9 @@ export function OperationalValuationClient(){
   const [catalog,setCatalog]=useState<ValuationCatalogEntry[]>([]);
   const [catalogCompleteness,setCatalogCompleteness]=useState<CatalogCompleteness|null>(null);
   const [catalogState,setCatalogState]=useState<"LOADING"|"READY"|"UNAVAILABLE">("LOADING");
-  const [catalogSelection,setCatalogSelection]=useState<string>("");
+  const [selectedCompany,setSelectedCompany]=useState<ValuationCockpitCompany>("ASM International");
+  const [activeSource,setActiveSource]=useState<"COMPANY"|"MANUAL">("COMPANY");
+  const [manualImportOpen,setManualImportOpen]=useState(false);
   const [catalogReload,setCatalogReload]=useState(0);
   const [filename,setFilename]=useState("");
   const [error,setError]=useState("");
@@ -72,18 +75,25 @@ export function OperationalValuationClient(){
         if(!active)return;
         setCatalog(items);
         setCatalogCompleteness(completeness);
-        setCatalogSelection(current=>current&&items.some(item=>`${item.runId}:${item.artifactId}:${item.artifactVersion}`===current)
-          ?current:items[0]?`${items[0].runId}:${items[0].artifactId}:${items[0].artifactVersion}`:"");
         setCatalogState("READY");
       })
       .catch(()=>{if(active)setCatalogState("UNAVAILABLE");});
     return()=>{active=false;};
   },[catalogReload]);
 
+  function selectCompany(company:ValuationCockpitCompany){
+    selectionGeneration.current.begin();
+    setSelectedCompany(company);setActiveSource("COMPANY");setManualImportOpen(false);
+    setError("");setData(null);setReturns(null);setFilename("");
+    setModel(null);setInputs(null);setDcfCompatibilityError(null);setMode("RETURN");
+    setName("BASE");setPtc(true);setPriceInput("");setTargetReturnInput("12.5");setDecimalDrafts({});
+  }
+
   async function openFile(event:ChangeEvent<HTMLInputElement>){
     const file=event.target.files?.[0];event.target.value="";
     if(!file)return;
     const generation=selectionGeneration.current.begin();
+    setActiveSource("MANUAL");setManualImportOpen(true);
     setError("");setData(null);setReturns(null);setFilename("");
     setModel(null);setInputs(null);setDcfCompatibilityError(null);setMode("RETURN");
     setName("BASE");setPtc(true);setPriceInput("");setTargetReturnInput("12.5");setDecimalDrafts({});
@@ -155,24 +165,36 @@ export function OperationalValuationClient(){
     setPriceInput(String(returns.referencePrice));setTargetReturnInput("12.5");
     setDecimalDrafts({});
   };
-  const selectedCatalog=catalog.find(item=>`${item.runId}:${item.artifactId}:${item.artifactVersion}`===catalogSelection)??null;
+  const selectedCatalog=latestCompanyValuation(catalog,selectedCompany);
+  const expectedReturnRows=selectedCatalog?.ranges.filter(row=>row.label.toLocaleLowerCase("fr").includes("rendement"))??[];
+  const otherRangeRows=selectedCatalog?.ranges.filter(row=>!row.label.toLocaleLowerCase("fr").includes("rendement"))??[];
 
   return <main className="mx-auto max-w-6xl space-y-6 px-5 py-8">
     <header className="space-y-2">
       <Link href="/admin/orotitan" className="text-sm text-cyan-400">← Retour au Pilotage</Link>
       <p className="text-xs font-semibold uppercase tracking-[.2em] text-cyan-400">OroTitan · espace analyste</p>
-      <h1 className="text-3xl font-semibold text-white">Valorisation de travail</h1>
+      <h1 className="text-3xl font-semibold text-white">Cockpit d’investissement</h1>
       <p className="max-w-3xl text-sm text-slate-400">
-        Comparaison de scénarios financiers importés localement. Lecture dans le navigateur :
-        aucun transfert vers le serveur, aucune écriture Registry ou Supabase.
+        Sélectionnez une société pour consulter sa valorisation Registry vérifiée. Le modèle analyste Schneider reste distinct et non certifié; aucun flux prévisionnel n’est créé pour ASM ou Adyen.
       </p>
     </header>
-    <section aria-label="Catalogue Registry des valorisations publiées" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+    <section aria-label="Sélecteur commun d’entreprise" className="rounded-xl border border-cyan-800/70 bg-slate-900/70 p-5">
+      <label htmlFor="valuation-company" className="block text-sm font-semibold text-white">Entreprise</label>
+      <select id="valuation-company" value={selectedCompany}
+        onChange={event=>selectCompany(event.target.value as ValuationCockpitCompany)}
+        className="mt-2 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-base text-white">
+        {VALUATION_COCKPIT_COMPANIES.map(company=><option key={company} value={company}>{company}</option>)}
+      </select>
+      <p className="mt-2 text-xs text-slate-400">
+        {activeSource==="MANUAL"?"Mode actif : import JSON local temporaire. Choisir une entreprise ferme cette analyse avant d’afficher ses données.":"Mode actif : dossier de l’entreprise sélectionnée. Chaque changement vide les hypothèses et résultats temporaires précédents."}
+      </p>
+    </section>
+    {activeSource==="COMPANY"&&<section aria-label="Valorisation Registry de l’entreprise sélectionnée" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold text-white">Valorisations publiées · Registry</h2>
+          <h2 className="text-lg font-semibold text-white">{selectedCompany} · valorisations publiées</h2>
           <p className="mt-1 max-w-3xl text-xs text-slate-400">
-            Historique de valorisations publiées sous l’autorité du Registry, lié au manifeste Deep Dive actif. Chaque résultat est relu au commit Git privé et contrôlé par taille, SHA-256 et Git blob SHA. Une publication historique n’est pas une nouvelle certification V3.1.
+            Source : Registry · artefact autoritatif publié, lié au manifeste Deep Dive actif. Chaque résultat est relu au commit Git privé et contrôlé par taille, SHA-256 et Git blob SHA. Une publication historique n’est pas une nouvelle certification V3.1.
           </p>
         </div>
         <button type="button" onClick={()=>{setCatalogState("LOADING");setCatalogReload(value=>value+1);}}
@@ -180,7 +202,7 @@ export function OperationalValuationClient(){
       </div>
       {catalogState==="LOADING"&&<p className="mt-4 text-sm text-slate-400" role="status">Lecture du catalogue…</p>}
       {catalogState==="UNAVAILABLE"&&<p className="mt-4 text-sm text-amber-200" role="status">
-        Impossible de charger ou de vérifier le catalogue Registry. Aucun artefact non vérifié n&apos;est affiché. L&apos;import local reste utilisable.
+        Impossible de charger ou de vérifier les valorisations Registry de cette société. Aucun artefact non vérifié n&apos;est affiché; aucune valeur n&apos;est fabriquée.
       </p>}
       {catalogState==="READY"&&catalogCompleteness?.state!=="COMPLETE"&&catalogCompleteness&&<div className={`mt-4 rounded-lg border p-3 text-sm ${catalogCompleteness.state==="REJECTED_ALL"?"border-rose-700/60 bg-rose-950/25 text-rose-200":"border-amber-700/60 bg-amber-950/25 text-amber-200"}`} role={catalogCompleteness.state==="REJECTED_ALL"?"alert":"status"}>
         {catalogCompleteness.state==="REJECTED_ALL"?"Aucun artefact du catalogue n’a passé les contrôles. Le catalogue est indisponible, pas vide.":`Catalogue ${catalogCompleteness.state==="PARTIAL"?"partiel":"complet"} : ${catalogCompleteness.acceptedCount} entrée(s) vérifiée(s) sur ${catalogCompleteness.candidateCount}; ${catalogCompleteness.rejectedCount} rejetée(s).`}
@@ -194,39 +216,49 @@ export function OperationalValuationClient(){
           </li>)}</ul>
         </details>}
       </div>}
-      {catalogState==="READY"&&catalog.length===0&&catalogCompleteness?.state==="COMPLETE"&&<p className="mt-4 text-sm text-slate-400">
-        Aucun artefact admissible détecté. Aucun résultat n&apos;a été fabriqué.
+      {catalogState==="READY"&&!selectedCatalog&&<p className="mt-4 text-sm text-slate-300" role="status">
+        Aucune valorisation Registry vérifiée n’est disponible pour {selectedCompany}. Aucun résultat n&apos;a été fabriqué.
       </p>}
-      {catalogState==="READY"&&catalog.length>0&&<>
-        <label htmlFor="registry-valuation-run" className="mt-4 block text-sm text-slate-300">Société publiée</label>
-        <select id="registry-valuation-run" value={catalogSelection} onChange={event=>setCatalogSelection(event.target.value)}
-          className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-3 text-sm text-white">
-          {catalog.map(item=><option key={`${item.runId}:${item.artifactId}:${item.artifactVersion}`} value={`${item.runId}:${item.artifactId}:${item.artifactVersion}`}>
-            {item.company} · {item.cutoff} · v{item.artifactVersion}
-          </option>)}
-        </select>
-        {selectedCatalog&&<div className="mt-4 space-y-4 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
+      {catalogState==="READY"&&selectedCatalog&&<div className="mt-4 space-y-4 rounded-lg border border-slate-800 bg-slate-950/60 p-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Field name="Entreprise" value={selectedCompany}/>
+            <Field name="Date de valorisation" value={selectedCatalog.cutoff}/>
+            <Field name="Autorité" value="Registry · publié · autoritatif"/>
+            <Field name="Date de publication" value={selectedCatalog.publishedAt??"Non renseignée"}/>
+          </div>
           <div className="flex flex-wrap justify-between gap-2 text-xs text-slate-400">
-            <span>Valorisation historique publiée · cutoff {selectedCatalog.cutoff} · cours de référence {selectedCatalog.referencePrice??"non renseigné"}</span>
+            <span>Provenance : VALUATION_ARTIFACT du Registry · cours de référence {selectedCatalog.referencePrice??"non renseigné"}</span>
             <span>VALUATION_ARTIFACT v{selectedCatalog.artifactVersion}</span>
           </div>
           <div className="grid gap-3 sm:grid-cols-3">
             {selectedCatalog.scenarios.map(scenario=><Field key={scenario.name}
               name={`Valeur intrinsèque · ${scenario.name}`} value={scenario.value}/>) }
           </div>
-          {selectedCatalog.ranges.length>0&&<div>
-            <h3 className="text-sm font-semibold text-white">Rendements et autres données de l&apos;artefact</h3>
+          {expectedReturnRows.length>0?<div>
+            <h3 className="text-sm font-semibold text-white">Rendements publiés par la source</h3>
             <dl className="mt-2 divide-y divide-slate-800 text-sm">
-              {selectedCatalog.ranges.map((range,index)=><div key={`${range.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
+              {expectedReturnRows.map((range,index)=><div key={`${range.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
                 <dt className="text-slate-400">{range.label}</dt><dd className="font-medium text-white">{range.value}</dd>
               </div>)}
             </dl>
-          </div>}
-          {selectedCatalog.entryPrices.length>0&&<div>
-            <h3 className="text-sm font-semibold text-white">Prix d&apos;entrée par seuil de rendement source</h3>
+          </div>:<p className="text-sm text-slate-400">Rendement : indisponible, aucun rendement source n’est publié pour cet artefact.</p>}
+          {selectedCatalog.entryPrices.length>0?<div>
+            <h3 className="text-sm font-semibold text-white">Prix d&apos;entrée publiés par seuil de rendement</h3>
             <dl className="mt-2 divide-y divide-slate-800 text-sm">
               {selectedCatalog.entryPrices.map((row,index)=><div key={`${row.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
                 <dt className="text-slate-400">{row.label}</dt><dd className="font-medium text-white">{row.value}</dd>
+              </div>)}
+            </dl>
+          </div>:<p className="text-sm text-slate-400">Prix d’entrée : indisponible, aucun seuil source n’est publié pour cet artefact.</p>}
+          <div className="rounded-lg border border-slate-800 p-3 text-sm text-slate-300">
+            <p><strong>TRI simulé :</strong> indisponible — l’artefact Registry ne fournit pas de flux actionnaires datés admissibles.</p>
+            <p className="mt-1"><strong>Hypothèses DCF modifiables :</strong> indisponibles — cette valorisation historique n’est pas un modèle opérationnel qualifié.</p>
+          </div>
+          {otherRangeRows.length>0&&<div>
+            <h3 className="text-sm font-semibold text-white">Autres données publiées</h3>
+            <dl className="mt-2 divide-y divide-slate-800 text-sm">
+              {otherRangeRows.map((range,index)=><div key={`${range.label}-${index}`} className="flex flex-wrap justify-between gap-3 py-2">
+                <dt className="text-slate-400">{range.label}</dt><dd className="font-medium text-white">{range.value}</dd>
               </div>)}
             </dl>
           </div>}
@@ -246,15 +278,28 @@ export function OperationalValuationClient(){
             Manifest {selectedCatalog.manifestId} v{selectedCatalog.manifestVersion} · SHA-256 {selectedCatalog.artifactSha256}
           </p>
         </div>}
-      </>}
-    </section>
-    <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+    </section>}
+    {activeSource==="COMPANY"&&selectedCompany==="Schneider Electric"&&<section aria-label="Modèle analyste Schneider Electric" className="rounded-xl border border-amber-700/60 bg-amber-950/20 p-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-amber-100">Schneider Electric · modèle analyste non certifié</h2>
+          <p className="mt-1 max-w-3xl text-sm text-amber-100/80">
+            Le fichier source exact n’a pas de référence immuable vérifiable dans le dépôt privé. Aucun DCF ni flux n’est chargé automatiquement. L’import manuel reste disponible tant que son empreinte qualifiée est valide.
+          </p>
+        </div>
+        <span className="rounded-full border border-amber-600/60 px-3 py-1 text-xs font-semibold text-amber-100">NON CERTIFIÉ · SOURCE INDISPONIBLE</span>
+      </div>
+      <p className="mt-3 text-xs text-amber-100/70">Juste valeur, rendements, prix d’entrée et hypothèses dynamiques : indisponibles sans les octets originaux et leurs métadonnées Git vérifiées.</p>
+    </section>}
+    <details open={manualImportOpen} onToggle={event=>setManualImportOpen(event.currentTarget.open)}
+      className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+      <summary className="cursor-pointer text-sm font-semibold text-white">Import JSON manuel · parcours secondaire P1.1/P1.3</summary>
+      <div className="mt-4">
       <label htmlFor="operational-json" className="block text-sm font-semibold text-white">
         Ouvrir un résultat JSON de valorisation opérationnelle
       </label>
       <p className="my-2 text-xs text-slate-400">
-        Import local temporaire. Exemple : operational-valuation.json.
-        Le fichier financier n&apos;est ni préchargé ni conservé.
+        Import local temporaire. Le fichier financier n&apos;est ni préchargé ni conservé; il remplace les résultats de l’entreprise sélectionnée jusqu’au prochain changement.
       </p>
       <input id="operational-json" type="file" accept=".json,application/json" onChange={openFile}
         className="block max-w-full text-sm text-slate-200 file:mr-4 file:rounded-lg file:border-0 file:bg-cyan-400 file:px-3 file:py-2 file:font-semibold file:text-slate-950"/>
@@ -263,7 +308,8 @@ export function OperationalValuationClient(){
       </div>}
       {filename&&<p className="mt-2 text-xs text-slate-400">Fichier ouvert : {filename}</p>}
       {error&&<p className="mt-3 text-sm text-rose-300" role="alert">{error}</p>}
-    </section>
+      </div>
+    </details>
     {returns&&<section aria-label="Modes de simulation disponibles" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div><h2 className="text-lg font-semibold text-white">Mode disponible</h2>
@@ -468,6 +514,6 @@ export function OperationalValuationClient(){
         <Field name="Cours historique au cutoff" value={euro(returns.referencePrice)}/>
       </div>
       <p className="mt-4 text-xs text-amber-200">Le prix hypothétique est appliqué au cutoff historique. Il ne représente pas un achat réalisé aujourd&apos;hui.</p>
-    </section>:<p className="text-sm text-slate-500">Charge un fichier JSON de valorisation pour afficher ses résultats, sans import en base.</p>}
+    </section>:null}
   </main>;
 }
