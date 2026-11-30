@@ -10,6 +10,7 @@ import {LatestImportGuard,parseOperationalImport,sha256Hex} from "@/lib/orotitan
 import {fetchSchneiderOperationalImport,SchneiderOperationalSourceError} from "@/lib/orotitan-equity/v3/schneider-operational-model-client";
 import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 import {latestCompanyValuation,VALUATION_COCKPIT_COMPANIES,type ValuationCockpitCompany} from "@/lib/orotitan-equity/v3/valuation-cockpit";
+import {InvestmentDossierPanel,INVESTMENT_DOSSIER_TABS,type InvestmentDossierTab} from "./investment-dossier-panel";
 
 const euro=(x:number)=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:2});
 const percent=(x:number)=>(x*100).toLocaleString("fr-FR",{maximumFractionDigits:2})+" %";
@@ -40,6 +41,7 @@ export function OperationalValuationClient(){
   const [catalogState,setCatalogState]=useState<"LOADING"|"READY"|"UNAVAILABLE">("LOADING");
   const [selectedCompany,setSelectedCompany]=useState<ValuationCockpitCompany>("ASM International");
   const [activeSource,setActiveSource]=useState<"COMPANY"|"MANUAL">("COMPANY");
+  const [activeTab,setActiveTab]=useState<InvestmentDossierTab>("SYNTHESIS");
   const [schneiderSourceState,setSchneiderSourceState]=useState<"IDLE"|"LOADING"|"READY"|"UNAVAILABLE">("IDLE");
   const [schneiderSourceError,setSchneiderSourceError]=useState("");
   const [manualImportOpen,setManualImportOpen]=useState(false);
@@ -126,6 +128,7 @@ export function OperationalValuationClient(){
   function selectCompany(company:ValuationCockpitCompany){
     const generation=beginSelection();
     setSelectedCompany(company);setActiveSource("COMPANY");setManualImportOpen(false);
+    setActiveTab("SYNTHESIS");
     setError("");setData(null);setReturns(null);setFilename("");
     setModel(null);setInputs(null);setDcfCompatibilityError(null);setMode("RETURN");
     setName("BASE");setPtc(true);setPriceInput("");setTargetReturnInput("12.5");setDecimalDrafts({});
@@ -215,7 +218,7 @@ export function OperationalValuationClient(){
       <p className="text-xs font-semibold uppercase tracking-[.2em] text-cyan-400">OroTitan · espace analyste</p>
       <h1 className="text-3xl font-semibold text-white">Cockpit d’investissement</h1>
       <p className="max-w-3xl text-sm text-slate-400">
-        Sélectionnez une société pour consulter sa valorisation Registry vérifiée. Le modèle analyste Schneider reste distinct et non certifié; aucun flux prévisionnel n’est créé pour ASM ou Adyen.
+        Sélectionnez une société pour parcourir son dossier publié et sa valorisation vérifiée. ASM et Adyen affichent le snapshot courant et les artefacts analytiques liés; le modèle analyste Schneider reste distinct et non certifié.
       </p>
     </header>
     <section aria-label="Sélecteur commun d’entreprise" className="rounded-xl border border-cyan-800/70 bg-slate-900/70 p-5">
@@ -229,6 +232,15 @@ export function OperationalValuationClient(){
         {activeSource==="MANUAL"?"Mode actif : import JSON local temporaire. Choisir une entreprise ferme cette analyse avant d’afficher ses données.":"Mode actif : dossier de l’entreprise sélectionnée. Chaque changement vide les hypothèses et résultats temporaires précédents."}
       </p>
     </section>
+    <nav aria-label="Sections du dossier d’investissement" role="tablist" className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+      {INVESTMENT_DOSSIER_TABS.map(tab=><button key={tab.id} type="button" role="tab"
+        aria-selected={activeTab===tab.id} onClick={()=>setActiveTab(tab.id)}
+        className={`shrink-0 rounded-lg border px-3 py-2 text-sm font-semibold ${activeTab===tab.id?"border-cyan-400 bg-cyan-950/40 text-cyan-100":"border-slate-700 bg-slate-900/70 text-slate-300"}`}>
+        {tab.label}
+      </button>)}
+    </nav>
+    <InvestmentDossierPanel company={selectedCompany} activeSource={activeSource} activeTab={activeTab}/>
+    <div hidden={activeTab!=="VALUATION"} className="space-y-6">
     {activeSource==="COMPANY"&&<section aria-label="Valorisation Registry de l’entreprise sélectionnée" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
@@ -566,5 +578,6 @@ export function OperationalValuationClient(){
       </div>
       <p className="mt-4 text-xs text-amber-200">Le prix hypothétique est appliqué au cutoff historique. Il ne représente pas un achat réalisé aujourd&apos;hui.</p>
     </section>:null}
+    </div>
   </main>;
 }
