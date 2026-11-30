@@ -105,6 +105,28 @@ function expectedAuthority(kind: "FINAL" | "CHECKPOINT"): [string, string] {
   return kind === "FINAL" ? ["AUTHORITATIVE_STAGE_OUTPUT", "AUTHORITATIVE"] :
     ["CHECKPOINT_STAGE_OUTPUT", "CHECKPOINT"];
 }
+export type ImmutableArtifactByteExpectation = {
+  sizeBytes: number;
+  sha256: string;
+  gitBlobSha: string;
+};
+
+/** Shared exact-byte check for an immutable private Git object. */
+export function verifyImmutableArtifactContentBytes(
+  bytes: Uint8Array,
+  expected: ImmutableArtifactByteExpectation,
+): void {
+  check(SHA1.test(expected.gitBlobSha) && SHA256.test(expected.sha256), "ARTIFACT_HASH_FORMAT_INVALID");
+  check(bytes.byteLength <= MAX_ARTIFACT_BYTES, "ARTIFACT_EXCEEDS_MAX_BYTES");
+  check(Number.isSafeInteger(expected.sizeBytes) && expected.sizeBytes >= 0 &&
+    expected.sizeBytes === bytes.byteLength, "ARTIFACT_SIZE_MISMATCH");
+  check(createHash("sha256").update(bytes).digest("hex") === expected.sha256,
+    "ARTIFACT_SHA256_MISMATCH");
+  const gitHeader = Buffer.from("blob " + bytes.length + "\0", "utf8");
+  const gitBlob = createHash("sha1").update(gitHeader).update(bytes).digest("hex");
+  check(gitBlob === expected.gitBlobSha, "ARTIFACT_GIT_BLOB_SHA_MISMATCH");
+}
+
 function bytesProof(row: ArtifactRow, bytes: Uint8Array): ArtifactProof {
   check(row.storage_backend === "PRIVATE_GITHUB", "IMMUTABLE_BACKEND_REQUIRED");
   check(row.storage_uri.startsWith("github://"), "IMMUTABLE_STORAGE_URI_INVALID");
@@ -118,14 +140,11 @@ function bytesProof(row: ArtifactRow, bytes: Uint8Array): ArtifactProof {
   check(row.storage_uri === immutableUri || row.storage_uri === historicalUri, "IMMUTABLE_URI_MISMATCH");
   check(row.hash_algorithm === "SHA-256" && row.artifact_status === "SEALED" &&
     row.availability_state === "AVAILABLE", "ARTIFACT_INACTIVE");
-  check(bytes.byteLength <= MAX_ARTIFACT_BYTES, "ARTIFACT_EXCEEDS_MAX_BYTES");
-  check(Number.isSafeInteger(row.size_bytes) && row.size_bytes >= 0 &&
-    row.size_bytes === bytes.byteLength, "ARTIFACT_SIZE_MISMATCH");
-  check(createHash("sha256").update(bytes).digest("hex") === row.content_sha256,
-    "ARTIFACT_SHA256_MISMATCH");
-  const gitHeader = Buffer.from("blob " + bytes.length + "\0", "utf8");
-  const gitBlob = createHash("sha1").update(gitHeader).update(bytes).digest("hex");
-  check(gitBlob === row.github_blob_sha, "ARTIFACT_GIT_BLOB_SHA_MISMATCH");
+  verifyImmutableArtifactContentBytes(bytes, {
+    sizeBytes: row.size_bytes,
+    sha256: row.content_sha256,
+    gitBlobSha: row.github_blob_sha,
+  });
   return {
     runId: row.run_id, stageCode: row.stage_code, artifactType: row.artifact_type,
     artifactId: row.artifact_id, version: row.version, sha256: row.content_sha256,

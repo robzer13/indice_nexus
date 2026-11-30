@@ -75,7 +75,8 @@ test("allows hypothetical purchase-price upside but not invented IRR",()=>{
 
 test("client file chooser guards against stale asynchronous read completion",()=>{
   const source=readFileSync(new URL("../app/admin/orotitan/valuation/operational-valuation-client.tsx",import.meta.url),"utf8");
-  assert.match(source,/const generation=selectionGeneration\.current\.begin\(\)/);
+  assert.match(source,/function beginSelection\(\)\{\s*schneiderRequest\.current\?\.abort\(\);schneiderRequest\.current=null;\s*return selectionGeneration\.current\.begin\(\);\s*\}/);
+  assert.match(source,/const generation=beginSelection\(\)/);
   assert.match(source,/const fileBytes=await file\.arrayBuffer\(\);\s*if\(!selectionGeneration\.current\.isCurrent\(generation\)\)return;\s*const sourceSha256=await sha256Hex\(fileBytes\);\s*if\(!selectionGeneration\.current\.isCurrent\(generation\)\)return;/);
   assert.match(source,/new TextDecoder\("utf-8",\{fatal:true\}\)\.decode\(fileBytes\)/);
   assert.match(source,/\}catch\(err\)\{\s*if\(!selectionGeneration\.current\.isCurrent\(generation\)\)return;/);

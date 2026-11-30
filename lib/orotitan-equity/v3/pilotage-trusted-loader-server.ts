@@ -41,7 +41,10 @@ function allowedArtifactRepositories(): Set<string> {
   return new Set(list);
 }
 
-async function fetchImmutableGithubBytes(row: ArtifactRow): Promise<Uint8Array> {
+export type ImmutableGithubArtifactReference = Pick<ArtifactRow,
+  "storage_backend" | "github_repository" | "github_path" | "github_commit_sha">;
+
+async function fetchImmutableGithubBytes(row: ImmutableGithubArtifactReference): Promise<Uint8Array> {
   if (row.storage_backend !== "PRIVATE_GITHUB") {
     throw new TrustedLoaderError("UNSUPPORTED_IMMUTABLE_STORAGE_BACKEND");
   }
@@ -85,7 +88,7 @@ async function fetchImmutableGithubBytes(row: ArtifactRow): Promise<Uint8Array> 
 }
 
 /** Read-only entry to the same allow-listed, immutable GitHub byte reader used by D2. */
-export async function readServerImmutableArtifactBytes(row: ArtifactRow): Promise<Uint8Array> {
+export async function readServerImmutableArtifactBytes(row: ImmutableGithubArtifactReference): Promise<Uint8Array> {
   return fetchImmutableGithubBytes(row);
 }
 

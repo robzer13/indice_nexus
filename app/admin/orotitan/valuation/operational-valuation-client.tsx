@@ -7,6 +7,7 @@ import {calculateAllScenarios,calculateAtEntryPrice,calculateEntryPrice,DynamicV
   type DynamicModel,type ScenarioInputs,type ScenarioResult} from "@/lib/orotitan-equity/v3/operational-valuation-engine";
 import {entryPriceForTargetReturn,xirrAtPurchasePrice} from "@/lib/orotitan-equity/v3/operational-return-engine";
 import {LatestImportGuard,parseOperationalImport,sha256Hex} from "@/lib/orotitan-equity/v3/operational-import";
+import {fetchSchneiderOperationalImport,SchneiderOperationalSourceError} from "@/lib/orotitan-equity/v3/schneider-operational-model-client";
 import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 import {latestCompanyValuation,VALUATION_COCKPIT_COMPANIES,type ValuationCockpitCompany} from "@/lib/orotitan-equity/v3/valuation-cockpit";
 
@@ -39,6 +40,8 @@ export function OperationalValuationClient(){
   const [catalogState,setCatalogState]=useState<"LOADING"|"READY"|"UNAVAILABLE">("LOADING");
   const [selectedCompany,setSelectedCompany]=useState<ValuationCockpitCompany>("ASM International");
   const [activeSource,setActiveSource]=useState<"COMPANY"|"MANUAL">("COMPANY");
+  const [schneiderSourceState,setSchneiderSourceState]=useState<"IDLE"|"LOADING"|"READY"|"UNAVAILABLE">("IDLE");
+  const [schneiderSourceError,setSchneiderSourceError]=useState("");
   const [manualImportOpen,setManualImportOpen]=useState(false);
   const [catalogReload,setCatalogReload]=useState(0);
   const [filename,setFilename]=useState("");
@@ -50,6 +53,21 @@ export function OperationalValuationClient(){
   const [decimalDrafts,setDecimalDrafts]=useState<Record<string,string>>({});
   // Latest-selection wins even if File.text() resolves out of order.
   const selectionGeneration=useRef(new LatestImportGuard());
+  const schneiderRequest=useRef<AbortController|null>(null);
+
+  function beginSelection(){
+    schneiderRequest.current?.abort();schneiderRequest.current=null;
+    return selectionGeneration.current.begin();
+  }
+
+  function applyImportedResult(imported:ReturnType<typeof parseOperationalImport>){
+    setReturns(imported.returns);setData(imported.valuation);setModel(imported.dynamicModel);
+    setDcfCompatibilityError(imported.dcfCompatibilityError);
+    if(imported.dynamicModel){setInputs(structuredClone(imported.dynamicModel.scenarios));setMode("DCF");}
+    else setMode("RETURN");
+    setName("BASE");setPtc(true);setTargetReturnInput("12.5");setDecimalDrafts({});
+    setPriceInput(String(imported.returns.referencePrice));
+  }
 
   useEffect(()=>{
     let active=true;
@@ -81,19 +99,46 @@ export function OperationalValuationClient(){
     return()=>{active=false;};
   },[catalogReload]);
 
-  function selectCompany(company:ValuationCockpitCompany){
+  useEffect(()=>()=>{
+    schneiderRequest.current?.abort();
     selectionGeneration.current.begin();
+  },[]);
+
+  async function loadSchneiderModel(generation:number){
+    const controller=new AbortController();
+    schneiderRequest.current=controller;
+    setSchneiderSourceState("LOADING");setSchneiderSourceError("");
+    try{
+      const imported=await fetchSchneiderOperationalImport(
+        ()=>selectionGeneration.current.isCurrent(generation),controller.signal);
+      if(!imported||!selectionGeneration.current.isCurrent(generation))return;
+      applyImportedResult(imported);
+      setSchneiderSourceState("READY");
+    }catch(error){
+      if(!selectionGeneration.current.isCurrent(generation))return;
+      setSchneiderSourceState("UNAVAILABLE");
+      setSchneiderSourceError(error instanceof SchneiderOperationalSourceError?error.code:"SCHNEIDER_SOURCE_UNAVAILABLE");
+    }finally{
+      if(schneiderRequest.current===controller)schneiderRequest.current=null;
+    }
+  }
+
+  function selectCompany(company:ValuationCockpitCompany){
+    const generation=beginSelection();
     setSelectedCompany(company);setActiveSource("COMPANY");setManualImportOpen(false);
     setError("");setData(null);setReturns(null);setFilename("");
     setModel(null);setInputs(null);setDcfCompatibilityError(null);setMode("RETURN");
     setName("BASE");setPtc(true);setPriceInput("");setTargetReturnInput("12.5");setDecimalDrafts({});
+    setSchneiderSourceState(company==="Schneider Electric"?"LOADING":"IDLE");setSchneiderSourceError("");
+    if(company==="Schneider Electric")void loadSchneiderModel(generation);
   }
 
   async function openFile(event:ChangeEvent<HTMLInputElement>){
     const file=event.target.files?.[0];event.target.value="";
     if(!file)return;
-    const generation=selectionGeneration.current.begin();
+    const generation=beginSelection();
     setActiveSource("MANUAL");setManualImportOpen(true);
+    setSchneiderSourceState("IDLE");setSchneiderSourceError("");
     setError("");setData(null);setReturns(null);setFilename("");
     setModel(null);setInputs(null);setDcfCompatibilityError(null);setMode("RETURN");
     setName("BASE");setPtc(true);setPriceInput("");setTargetReturnInput("12.5");setDecimalDrafts({});
@@ -108,13 +153,8 @@ export function OperationalValuationClient(){
       const fileContents=new TextDecoder("utf-8",{fatal:true}).decode(fileBytes);
       const payload=JSON.parse(fileContents) as unknown;
       const imported=parseOperationalImport(payload,sourceSha256);
-      setReturns(imported.returns);setData(imported.valuation);setModel(imported.dynamicModel);setDcfCompatibilityError(imported.dcfCompatibilityError);
-      if(imported.dynamicModel){
-        setInputs(structuredClone(imported.dynamicModel.scenarios));setMode("DCF");
-      }
-      setFilename(file.name);setName("BASE");setPtc(true);setTargetReturnInput("12.5");
-      setDecimalDrafts({});
-      setPriceInput(String(imported.returns.referencePrice));
+      applyImportedResult(imported);
+      setFilename(file.name);
     }catch(err){
       if(!selectionGeneration.current.isCurrent(generation))return;
       setError(err instanceof OperationalValuationInputError||err instanceof DynamicValuationError?
@@ -284,12 +324,23 @@ export function OperationalValuationClient(){
         <div>
           <h2 className="text-lg font-semibold text-amber-100">Schneider Electric · modèle analyste non certifié</h2>
           <p className="mt-1 max-w-3xl text-sm text-amber-100/80">
-            Le fichier source exact n’a pas de référence immuable vérifiable dans le dépôt privé. Aucun DCF ni flux n’est chargé automatiquement. L’import manuel reste disponible tant que son empreinte qualifiée est valide.
+            Source privée lue depuis une référence Git immuable après authentification admin et contrôle d’intégrité. Ces résultats restent une analyse indépendante, non autoritative et non certifiée.
           </p>
         </div>
-        <span className="rounded-full border border-amber-600/60 px-3 py-1 text-xs font-semibold text-amber-100">NON CERTIFIÉ · SOURCE INDISPONIBLE</span>
+        <span className="rounded-full border border-amber-600/60 px-3 py-1 text-xs font-semibold text-amber-100">NON CERTIFIÉ · NON AUTORITATIF</span>
       </div>
-      <p className="mt-3 text-xs text-amber-100/70">Juste valeur, rendements, prix d’entrée et hypothèses dynamiques : indisponibles sans les octets originaux et leurs métadonnées Git vérifiées.</p>
+      {schneiderSourceState==="LOADING"&&<p className="mt-3 text-sm text-amber-100/80" role="status">Vérification et chargement de la source privée…</p>}
+      {schneiderSourceState==="UNAVAILABLE"&&<p className="mt-3 text-sm text-rose-200" role="alert">
+        {schneiderSourceError==="SCHNEIDER_SOURCE_UNAUTHORIZED"||schneiderSourceError==="ADMIN_UNAUTHORIZED"
+          ?"Authentification admin requise pour lire la source privée. Aucun résultat Schneider n’est affiché."
+          :schneiderSourceError==="SCHNEIDER_SOURCE_SIZE_MISMATCH"||schneiderSourceError==="SCHNEIDER_SOURCE_SHA256_MISMATCH"
+            ?"L’intégrité de la source Schneider n’est pas conforme. Aucun résultat n’est affiché."
+            :"La source Schneider est indisponible dans cet environnement. Aucun résultat n’est fabriqué."}
+      </p>}
+      {schneiderSourceState==="READY"&&<p className="mt-3 text-sm text-amber-100/80" role="status">
+        Source immuable vérifiée · résultats de travail uniquement. Les scénarios, flux, rendements et hypothèses DCF restent non certifiés.
+      </p>}
+      {schneiderSourceState==="IDLE"&&<p className="mt-3 text-xs text-amber-100/70">Aucun résultat Schneider actif. Sélectionnez Schneider Electric pour charger sa source privée vérifiée.</p>}
     </section>}
     <details open={manualImportOpen} onToggle={event=>setManualImportOpen(event.currentTarget.open)}
       className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
