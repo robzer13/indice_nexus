@@ -30,6 +30,8 @@ bundle_receipt_verify="$root/tests/postgres/registry-v1-bundle-persistence-integ
 successor_cas_verify="$root/tests/postgres/registry-v1-methodology-successor-cas-verify.sql"
 attestation_authority_verify="$root/tests/postgres/registry-v1-persistence-attestation-authority-verify.sql"
 valuation_date_successor_verify="$root/tests/postgres/registry-v1-valuation-date-successor-verify.sql"
+j2_stage_start_verify="$root/tests/postgres/registry-j2-stage-start-verify.sql"
+j2_concurrency_runner="$root/tests/postgres/run-j2-stage-start-concurrency.sh"
 cancellation_migration="$root/migrations/20261025_orotitan_registry_controlled_run_cancellation_v1.sql"
 reference_migration="$root/migrations/20261026_orotitan_single_reference_run_v1.sql"
 cancellation_verify="$root/tests/postgres/registry-controlled-run-cancellation-v1-verify.sql"
@@ -92,6 +94,20 @@ psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$successor_cas_verify"
 # active successor authority forward-only to the V3.1 valuation-date repair.
 psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$registry13" >/dev/null
 psql -X -v ON_ERROR_STOP=1 -d "$database" -f "$valuation_date_successor_verify"
+
+# Qualify the real stage-start RPC with exact synthetic V3.1 pins and then
+# race two isolated local connections against the same run-state CAS.
+j2_pack="$root/contracts/orotitan-equity/v3/contract-pin-pack-v3/OROTITAN_CONTRACT_PIN_PACK_V3_0_2.json"
+j2_pins="$(python3 -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1]))["contract_pins"],separators=(",",":")))' "$j2_pack")"
+psql -X -v ON_ERROR_STOP=1 -v j2_pins="$j2_pins" -d "$database" \
+  -f "$j2_stage_start_verify"
+j2_concurrent_run="$(psql -XAt -d "$database" -c \
+  "select run_id::text from public.orotitan_runs where creation_idempotency_key='j2:446:create'")"
+j2_stage_name="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["contract_pins"]["research_stage"]["name"])' "$j2_pack")"
+j2_stage_version="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["contract_pins"]["research_stage"]["version"])' "$j2_pack")"
+j2_stage_sha="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["contract_pins"]["research_stage"]["content_sha256"])' "$j2_pack")"
+bash "$j2_concurrency_runner" "$database" "$j2_concurrent_run" \
+  "$j2_stage_name" "$j2_stage_version" "$j2_stage_sha"
 
 # The Pilotage-attempts table is provisioned externally to the frozen
 # Registry V1.12 migration chain (observed live). The cancellation migration must
