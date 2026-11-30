@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import {
+  computeContractSetSha256,
   validateStageManifest,
   type StageCode,
   type StageManifestValidationContext,
 } from "../v1/stage-manifest";
+import { RESEARCH_V2_FINAL_OUTPUTS } from "../v1/research-required-outputs";
 import {
   manifestOutputReferencesArtifact,
   verifyRegisteredArtifactBytes,
@@ -112,6 +114,7 @@ export type PublishedInvestmentDossier = {
     authority: "AUTHORITATIVE_PUBLISHED_SNAPSHOT";
     certificationGeneration: "V2_HISTORICAL";
     v3_1Certification: "NOT_REESTABLISHED";
+    parentManifestLineage: "COMPLETE" | "INCOMPLETE";
   };
   canonicalPayload: Record<string, unknown>;
   stages: Array<{
@@ -141,6 +144,51 @@ const STAGE_GATE: Record<StageCode, string> = {
   RESEARCH: "READY_FOR_DEEP_DIVE",
   DEEP_DIVE: "READY_FOR_INTEGRATION",
   INTEGRATION: "READY_TO_PUBLISH",
+};
+const HISTORICAL_FINAL_OUTPUTS: Record<StageCode, readonly string[]> = {
+  RESEARCH: RESEARCH_V2_FINAL_OUTPUTS,
+  DEEP_DIVE: [
+    "DEEP_DIVE_REPORT", "EVIDENCE_LEDGER", "CONFLICT_LEDGER", "CALCULATION_LEDGER",
+    "MATERIAL_ASSUMPTION_REGISTER", "ANALYTICAL_BLOCK_OUTPUTS", "CROSS_BLOCK_RECONCILIATION_RECORD",
+    "RED_TEAM_PREMORTEM_RECORD", "VALUATION_ARTIFACT", "CERTIFICATION_ARTIFACT",
+    "OROTITAN_TERMINAL_GATE_ARTIFACT", "READINESS_NEXT_ACTION_ARTIFACT",
+  ],
+  INTEGRATION: [
+    "CANONICAL_SNAPSHOT_CANDIDATE", "INTEGRATION_MAPPING_RECORD", "SCHEMA_VALIDATION_REPORT",
+    "I2_RECONCILIATION_REPORT", "HISTORY_TRANSITION_VALIDATION_REPORT", "I3B_ADMISSION_REPORT",
+    "PRE_PUBLICATION_CONTROL_CARD",
+  ],
+};
+const HISTORICAL_V1_MANIFEST_KEYS = new Set([
+  "manifest_schema_version", "manifest_id", "manifest_kind", "run_id", "stage", "stage_revision",
+  "issuer_id", "security_id", "dossier_id", "canonical_mode", "run_type", "data_cutoff",
+  "baseline_snapshot_id", "process_version", "pilotage_contract_version", "contract_pins",
+  "stage_contract", "contract_set_sha256", "input_artifacts", "output_artifacts", "stage_status",
+  "contract_status_code", "handoff_gate", "critical_blockers", "open_material_limitations",
+  "parent_manifests", "started_at", "completed_at", "entry_path", "fundamentals_route",
+  "self_audit", "certification_summary", "created_at", "formal_self_audit", "research_sufficiency",
+  "candidate_snapshot_id", "production_current_snapshot_changed", "production_snapshot_persisted",
+]);
+const HISTORICAL_V2_DEEP_DIVE_MANIFEST_KEYS = new Set([
+  ...HISTORICAL_V1_MANIFEST_KEYS,
+  "certification", "deterministic_outputs", "execution_phase", "fundamentals_lock",
+  "lifecycle_status", "readiness", "ready_for_integration", "valuation_lock",
+]);
+const HISTORICAL_INPUT_KEYS = new Set(["artifact_id", "artifact_type", "content_sha256", "role", "version"]);
+const HISTORICAL_INPUT_ROLES = new Set([
+  "ANALYTICAL_LOCK", "AUTHORITATIVE_LEDGER", "CHECKPOINT_INPUT", "RESEARCH_ADMISSION_INPUT",
+  "ROUTING_INPUT", "SCORING_INPUT", "VALUATION_INPUT",
+]);
+const HISTORICAL_OUTPUT_KEYS = new Set([
+  "artifact_id", "artifact_type", "authority_class", "content_sha256", "logical_name", "media_type",
+  "path", "size_bytes", "storage_ref", "version",
+]);
+const HISTORICAL_STORAGE_REF_KEYS = new Set(["backend", "path", "repository"]);
+const HISTORICAL_PARENT_KEYS = new Set(["artifact_id", "artifact_type", "content_sha256", "manifest_id", "version"]);
+const HISTORICAL_STATUS_CODES: Record<StageCode, ReadonlySet<string>> = {
+  RESEARCH: new Set(["COMPLETE"]),
+  DEEP_DIVE: new Set(["COMPLETE", "COMPLETE_READY_FOR_INTEGRATION", "CERTIFICATION_RECONCILIATION_COMPLETE"]),
+  INTEGRATION: new Set(["COMPLETE", "COMPLETE_READY_TO_PUBLISH"]),
 };
 const DISPLAY_ARTIFACT_TYPES: ReadonlySet<string> = new Set([
   "RESEARCH_SOURCE_MANIFEST",
@@ -192,8 +240,24 @@ function assertPrivateArtifact(row: ArtifactRow, stage: StageCode): void {
     row.hash_algorithm === "SHA-256" && row.size_bytes <= MAX_ARTIFACT_BYTES &&
     row.github_repository && row.github_path && row.github_commit_sha && row.github_blob_sha &&
     (row.storage_uri === `github://${row.github_repository}@${row.github_commit_sha}/${row.github_path}` ||
+      // Some immutable historical rows retain @main in the display URI. The
+      // server reader never follows that URI: it fetches github_commit_sha and
+      // verifies the Git blob SHA and registered SHA-256 before use.
+      row.storage_uri === `github://${row.github_repository}@main/${row.github_path}` ||
       row.storage_uri === `github://${row.github_repository}/${row.github_path}`),
   "ARTIFACT_REGISTRY_INTEGRITY_FAILED");
+}
+
+function verifyPublishedArtifactBytes(row: ArtifactRow, bytes: Uint8Array): void {
+  // Legacy Registry rows may carry an @main display URI while also pinning an
+  // immutable commit SHA. Verify against that exact commit coordinate; never
+  // follow the branch URI, and still require the registered size, SHA-256 and
+  // Git blob SHA to match the original bytes.
+  const historicalMainUri = `github://${row.github_repository}@main/${row.github_path}`;
+  const immutableRow = row.storage_uri === historicalMainUri
+    ? { ...row, storage_uri: `github://${row.github_repository}@${row.github_commit_sha}/${row.github_path}` }
+    : row;
+  verifyRegisteredArtifactBytes(immutableRow, bytes);
 }
 
 function parseJsonBytes(bytes: Uint8Array, code: string): unknown {
@@ -298,12 +362,104 @@ function manifestValidationContext(run: PublishedDossierRun, stage: PublishedDos
   };
 }
 
+/**
+ * Historical published manifests predate the current strict V1 manifest JSON
+ * schema and are not writer inputs. This read-only compatibility check admits
+ * only the exact V1/V2 published envelopes needed for this projection; it
+ * rechecks run identity, contract pins, FINAL status, handoff and the complete
+ * registered output set. It never creates a certification or writer verdict.
+ */
+function isHistoricalPublishedManifest(
+  value: Record<string, unknown>,
+  run: PublishedDossierRun,
+  stage: PublishedDossierStage,
+  manifestRow: ArtifactRow,
+  outputRows: ArtifactRow[],
+): boolean {
+  const context = manifestValidationContext(run, stage);
+  const contract = object(value.stage_contract) ? value.stage_contract : {};
+  const handoff = object(value.handoff_gate) ? value.handoff_gate : {};
+  const inputs = Array.isArray(value.input_artifacts) ? value.input_artifacts : null;
+  const outputs = Array.isArray(value.output_artifacts) ? value.output_artifacts : null;
+  const schemaVersion = value.manifest_schema_version;
+  const allowedManifestKeys = schemaVersion === "2.0.0" && stage.stage_code === "DEEP_DIVE"
+    ? HISTORICAL_V2_DEEP_DIVE_MANIFEST_KEYS
+    : HISTORICAL_V1_MANIFEST_KEYS;
+  if (Object.keys(value).some(key => !allowedManifestKeys.has(key)) ||
+      (schemaVersion === "2.0.0" && stage.stage_code !== "DEEP_DIVE")) return false;
+  let contractHash: string | null = null;
+  try { contractHash = computeContractSetSha256(value.contract_pins); } catch { return false; }
+  const identityMatches = value.run_id === context.runId && value.stage === context.stage &&
+    value.stage_revision === context.stageRevision && value.issuer_id === context.issuerId &&
+    value.security_id === context.securityId && value.dossier_id === context.dossierId &&
+    value.canonical_mode === context.canonicalMode && value.run_type === context.runType &&
+    value.data_cutoff === context.dataCutoff && value.baseline_snapshot_id === context.baselineSnapshotId &&
+    value.process_version === context.processVersion &&
+    value.pilotage_contract_version === context.pilotageContractVersion &&
+    value.contract_set_sha256 === context.contractSetSha256 &&
+    (schemaVersion === "1.0.0" || schemaVersion === "2.0.0") &&
+    value.manifest_id === manifestRow.artifact_id && value.manifest_kind === "FINAL" &&
+    value.stage_status === "COMPLETE" && typeof value.completed_at === "string" &&
+    Number.isFinite(Date.parse(value.completed_at)) &&
+    (!Object.prototype.hasOwnProperty.call(value, "contract_status_code") ||
+      (typeof value.contract_status_code === "string" && HISTORICAL_STATUS_CODES[context.stage].has(value.contract_status_code))) &&
+    contract.name === context.stageContractName && contract.version === context.stageContractVersion &&
+    contract.content_sha256 === context.stageContractSha256 &&
+    isDeepStrictEqual(value.contract_pins, run.contract_pins) && contractHash === context.contractSetSha256 &&
+    handoff.name === STAGE_GATE[context.stage] && handoff.state === "YES" &&
+    Array.isArray(value.critical_blockers) && value.critical_blockers.length === 0 &&
+    inputs !== null && outputs !== null;
+  if (!identityMatches || !inputs || !outputs) return false;
+
+  const stagePin = object(run.contract_pins)
+    ? Object.values(run.contract_pins).find(pin => object(pin) && pin.name === context.stageContractName)
+    : undefined;
+  if (!object(stagePin) || (Object.prototype.hasOwnProperty.call(contract, "locator") &&
+      !same(contract.locator, object(stagePin.locator) ? stagePin.locator : null))) return false;
+
+  const inputKeys = inputs.map(item => object(item) && Object.keys(item).every(key => HISTORICAL_INPUT_KEYS.has(key)) &&
+    typeof item.artifact_id === "string" && typeof item.artifact_type === "string" &&
+    typeof item.content_sha256 === "string" &&
+    (item.role === undefined || (typeof item.role === "string" && HISTORICAL_INPUT_ROLES.has(item.role))) &&
+    Number.isSafeInteger(item.version)
+      ? `${item.artifact_id}:${item.version}` : null);
+  if (inputKeys.some(key => key === null) || new Set(inputKeys).size !== inputKeys.length) return false;
+
+  const outputKeys = outputs.map(item => object(item) && Object.keys(item).every(key => HISTORICAL_OUTPUT_KEYS.has(key)) &&
+    typeof item.artifact_id === "string" && typeof item.artifact_type === "string" &&
+    typeof item.authority_class === "string" && typeof item.content_sha256 === "string" &&
+    typeof item.media_type === "string" && Number.isSafeInteger(item.size_bytes) && Number.isSafeInteger(item.version) &&
+    (!Object.prototype.hasOwnProperty.call(item, "storage_ref") ||
+      (object(item.storage_ref) && Object.keys(item.storage_ref).every(key => HISTORICAL_STORAGE_REF_KEYS.has(key))))
+      ? `${item.artifact_id}:${item.version}` : null);
+  if (outputKeys.some(key => key === null) || new Set(outputKeys).size !== outputKeys.length ||
+      outputs.length !== outputRows.length || outputRows.some(row =>
+        outputs.filter(ref => object(ref) && manifestOutputReferencesArtifact(ref, row)).length !== 1)) return false;
+
+  const outputTypes = new Set(outputs.filter(object)
+    .filter(ref => ref.authority_class === "AUTHORITATIVE_STAGE_OUTPUT")
+    .map(ref => ref.artifact_type).filter((type): type is string => typeof type === "string"));
+  const parentsValid = value.parent_manifests === undefined || (Array.isArray(value.parent_manifests) &&
+    value.parent_manifests.every(parent => object(parent) && Object.keys(parent).every(key => HISTORICAL_PARENT_KEYS.has(key)) &&
+      (typeof parent.artifact_id === "string" || typeof parent.manifest_id === "string") &&
+      Number.isSafeInteger(parent.version) && typeof parent.content_sha256 === "string" &&
+      (parent.artifact_type === undefined || typeof parent.artifact_type === "string")));
+  const limitationsValid = Array.isArray(value.open_material_limitations) && value.open_material_limitations.every(item =>
+    typeof item === "string" || (object(item) &&
+      (Object.keys(item).every(key => ["blocking", "id", "state"].includes(key)) &&
+       typeof item.id === "string" && typeof item.blocking === "boolean" &&
+       (item.state === undefined || typeof item.state === "string")) ||
+      (object(item) && Object.keys(item).every(key => ["code", "summary"].includes(key)) &&
+       typeof item.code === "string" && typeof item.summary === "string")));
+  return parentsValid && limitationsValid && HISTORICAL_FINAL_OUTPUTS[context.stage].every(type => outputTypes.has(type));
+}
+
 async function verifiedJson(row: ArtifactRow, readBytes: (row: ArtifactRow) => Promise<Uint8Array>): Promise<unknown> {
   assertPrivateArtifact(row, row.stage_code);
   let bytes: Uint8Array;
   try { bytes = await readBytes(row); }
   catch { throw new PublishedDossierError("PRIVATE_SOURCE_READ_FAILED"); }
-  try { verifyRegisteredArtifactBytes(row, bytes); }
+  try { verifyPublishedArtifactBytes(row, bytes); }
   catch { throw new PublishedDossierError("ARTIFACT_BYTES_INTEGRITY_FAILED"); }
   if (bytes.byteLength > MAX_ARTIFACT_BYTES) throw new PublishedDossierError("ARTIFACT_BYTES_TOO_LARGE");
   return parseJsonBytes(bytes, "ARTIFACT_JSON_INVALID");
@@ -420,6 +576,8 @@ export async function verifyAndProjectPublishedInvestmentDossier(input: {
   const documents: DossierDocument[] = [];
   let totalDocumentBytes = 0;
   let snapshotCandidate: unknown;
+  let priorManifestRow: ArtifactRow | null = null;
+  let parentManifestLineageComplete = true;
 
   for (const stageCode of STAGE_ORDER) {
     const stage = stageIndex.get(stageCode)!;
@@ -440,9 +598,21 @@ export async function verifyAndProjectPublishedInvestmentDossier(input: {
     const manifestJson = await verifiedJson(manifestRow, input.readBytes);
     requireValue(object(manifestJson), "DOSSIER_MANIFEST_INVALID");
     const validation = validateStageManifest(manifestJson, manifestValidationContext(input.run, stage));
-    requireValue(validation.ok && validation.downstreamAdmission, "DOSSIER_MANIFEST_CONTRACT_INVALID");
+    const historicalPublished = !validation.ok && object(manifestJson) &&
+      isHistoricalPublishedManifest(manifestJson, input.run, stage, manifestRow, stageOutputs);
+    requireValue((validation.ok && validation.downstreamAdmission) || historicalPublished,
+      "DOSSIER_MANIFEST_CONTRACT_INVALID");
     assertManifestInputs(manifestJson, input.run, input.artifacts);
     assertManifestOutputs(manifestJson, manifestRow, stageOutputs);
+    if (priorManifestRow) {
+      const parents = Array.isArray(manifestJson.parent_manifests) ? manifestJson.parent_manifests : [];
+      const exactParent = parents.some(parent => object(parent) &&
+        parent.manifest_id === priorManifestRow!.artifact_id &&
+        parent.version === priorManifestRow!.version &&
+        parent.content_sha256 === priorManifestRow!.content_sha256);
+      if (!exactParent) parentManifestLineageComplete = false;
+    }
+    priorManifestRow = manifestRow;
 
     const artifactReferences = stageOutputs.map(artifactReference);
     stageResults.push({
@@ -465,7 +635,7 @@ export async function verifyAndProjectPublishedInvestmentDossier(input: {
       let bytes: Uint8Array;
       try { bytes = await input.readBytes(row); }
       catch { throw new PublishedDossierError("PRIVATE_SOURCE_READ_FAILED"); }
-      try { verifyRegisteredArtifactBytes(row, bytes); }
+      try { verifyPublishedArtifactBytes(row, bytes); }
       catch { throw new PublishedDossierError("ARTIFACT_BYTES_INTEGRITY_FAILED"); }
       if (bytes.byteLength !== row.size_bytes || bytes.byteLength > MAX_DOCUMENT_BYTES) {
         throw new PublishedDossierError("ARTIFACT_SIZE_MISMATCH");
@@ -507,6 +677,7 @@ export async function verifyAndProjectPublishedInvestmentDossier(input: {
       authority: "AUTHORITATIVE_PUBLISHED_SNAPSHOT",
       certificationGeneration: "V2_HISTORICAL",
       v3_1Certification: "NOT_REESTABLISHED",
+      parentManifestLineage: parentManifestLineageComplete ? "COMPLETE" : "INCOMPLETE",
     },
     canonicalPayload,
     stages: stageResults,

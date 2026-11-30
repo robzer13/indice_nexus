@@ -239,7 +239,8 @@ export function OperationalValuationClient(){
         {tab.label}
       </button>)}
     </nav>
-    <InvestmentDossierPanel company={selectedCompany} activeSource={activeSource} activeTab={activeTab}/>
+    <InvestmentDossierPanel company={selectedCompany} activeSource={activeSource} activeTab={activeTab}
+      valuationRunId={selectedCatalog?.runId??null} valuationCatalogResolved={catalogState!=="LOADING"}/>
     <div hidden={activeTab!=="VALUATION"} className="space-y-6">
     {activeSource==="COMPANY"&&<section aria-label="Valorisation Registry de l’entreprise sélectionnée" className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -327,7 +328,7 @@ export function OperationalValuationClient(){
             </dl>
           </div>
           <p className="break-all text-[11px] text-slate-500">
-            Manifest {selectedCatalog.manifestId} v{selectedCatalog.manifestVersion} · SHA-256 {selectedCatalog.artifactSha256}
+            Run {selectedCatalog.runId} · Manifest {selectedCatalog.manifestId} v{selectedCatalog.manifestVersion} · SHA-256 {selectedCatalog.artifactSha256}
           </p>
         </div>}
     </section>}

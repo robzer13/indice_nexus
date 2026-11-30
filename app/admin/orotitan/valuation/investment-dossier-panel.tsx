@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { LatestImportGuard } from "@/lib/orotitan-equity/v3/operational-import";
 import type { DossierArtifactReference, DossierDocument, PublishedInvestmentDossier } from "@/lib/orotitan-equity/v3/published-investment-dossier-v2";
+import { alignPublishedValuationRun } from "@/lib/orotitan-equity/v3/published-valuation-alignment";
 import type { ValuationCockpitCompany } from "@/lib/orotitan-equity/v3/valuation-cockpit";
 
 export type InvestmentDossierTab = "SYNTHESIS" | "BUSINESS" | "QUALITY" | "RISKS" | "VALUATION" | "DECISION" | "SOURCES";
@@ -145,10 +146,14 @@ export function InvestmentDossierPanel({
   company,
   activeSource,
   activeTab,
+  valuationRunId,
+  valuationCatalogResolved,
 }: {
   company: ValuationCockpitCompany;
   activeSource: "COMPANY" | "MANUAL";
   activeTab: InvestmentDossierTab;
+  valuationRunId: string | null;
+  valuationCatalogResolved: boolean;
 }) {
   const [state, setState] = useState<LoadState>({ kind: "IDLE" });
   const selectionGeneration = useRef(new LatestImportGuard());
@@ -199,7 +204,7 @@ export function InvestmentDossierPanel({
     };
   }, [company, activeSource, slug, retryCount]);
 
-  if (activeTab === "VALUATION") return null;
+  if (activeTab === "VALUATION" && (activeSource === "MANUAL" || !slug)) return null;
   if (activeSource === "MANUAL") return <section className="rounded-xl border border-amber-700/60 bg-amber-950/20 p-5 text-sm text-amber-100">
     <h2 className="font-semibold">Import manuel actif</h2>
     <p className="mt-2">Les vues du dossier Registry sont suspendues pendant l’analyse locale importée. Sélectionnez à nouveau l’entreprise pour recharger son dossier publié.</p>
@@ -212,6 +217,28 @@ export function InvestmentDossierPanel({
     ? state.dossier.companySlug === slug
     : state.kind === "UNAVAILABLE" ? state.companySlug === slug : true;
   const displayState = stateBelongsToSelection ? state : { kind: "LOADING" as const };
+  if (activeTab === "VALUATION") {
+    const status = displayState.kind === "READY" && valuationRunId
+      ? alignPublishedValuationRun(displayState.dossier.publication.runId, valuationRunId)
+      : null;
+    const message = status?.status === "MATCHES_CURRENT_DOSSIER"
+      ? `Même run publié que le dossier courant (${status.dossierRunId}).`
+      : status?.status === "HISTORICAL_OTHER_RUN"
+        ? `Valorisation historique d’un autre run (${status.valuationRunId}); le dossier publié courant est ${status.dossierRunId}.`
+        : displayState.kind === "UNAVAILABLE" && valuationRunId
+          ? `Run de valorisation Registry ${valuationRunId}. Le dossier courant n’a pas pu être vérifié; le rapprochement reste indisponible.`
+          : displayState.kind !== "READY" && valuationRunId
+            ? `Run de valorisation Registry ${valuationRunId}. Vérification du run du dossier en cours.`
+            : valuationCatalogResolved
+              ? "Aucune valorisation Registry n’est disponible pour rapprocher les runs."
+              : "Lecture de la valorisation Registry en cours; le rapprochement des runs reste en attente.";
+    const isHistorical = status?.status === "HISTORICAL_OTHER_RUN";
+    const matches = status?.status === "MATCHES_CURRENT_DOSSIER";
+    return <section className={`rounded-xl border p-4 text-sm ${isHistorical ? "border-amber-700/60 bg-amber-950/25 text-amber-100" : matches ? "border-emerald-700/60 bg-emerald-950/25 text-emerald-100" : "border-slate-700 bg-slate-900/60 text-slate-300"}`} role="status">
+      <h2 className="font-semibold">{isHistorical ? "Valorisation historique · autre run" : matches ? "Valorisation du run courant" : "Rapprochement dossier / valorisation"}</h2>
+      <p className="mt-2">{message}</p>
+    </section>;
+  }
   if (displayState.kind !== "READY") {
     return <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -256,6 +283,10 @@ export function InvestmentDossierPanel({
       </div>
       <span className="rounded-full border border-cyan-700/60 bg-cyan-950/30 px-3 py-1 text-xs font-semibold text-cyan-100">PUBLIÉ · AUTORITATIF · V2 HISTORIQUE</span>
     </div>
+    {dossier.publication.parentManifestLineage === "INCOMPLETE"&&<section className="rounded-xl border border-amber-700/60 bg-amber-950/25 p-4 text-sm text-amber-100" role="note">
+      <h3 className="font-semibold">Limite historique du lineage V2</h3>
+      <p className="mt-2">Les références parent_manifests ne relient pas chaque manifeste FINAL actif au manifeste FINAL précédent. Les sorties présentées restent vérifiées dans le run courant; le graphe complet de filiation inter-étapes ne peut pas être reconstitué.</p>
+    </section>}
 
     {activeTab === "SYNTHESIS"&&<div className={sectionClass}>
       <DataSection title="Identité et modèle" source="Snapshot canonique publié · v2_product" value={{
