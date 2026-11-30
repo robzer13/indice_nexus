@@ -59,7 +59,7 @@ if ! { [[ "$first_status" == 0 && "$second_status" != 0 ]] ||
   echo 'Expected exactly one concurrent J2 start to win the CAS' >&2
   exit 4
 fi
-if ! rg -q 'RUN_STATE_VERSION_MISMATCH' "$tmp/1.out" "$tmp/2.out"; then
+if ! grep -q 'RUN_STATE_VERSION_MISMATCH' "$tmp/1.out" "$tmp/2.out"; then
   cat "$tmp/1.out" "$tmp/2.out" >&2
   echo 'Concurrent loser did not fail on the stale run-state CAS' >&2
   exit 6
