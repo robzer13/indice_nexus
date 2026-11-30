@@ -3,7 +3,7 @@ import Link from "next/link";
 import {useEffect,useRef,useState,type ChangeEvent} from "react";
 import {projectOperationalValuation,OperationalValuationInputError,SCENARIOS,
   upsideToFairValue,type OperationalView,type ScenarioName} from "@/lib/orotitan-equity/v3/operational-valuation-view";
-import {buildDynamicModel,calculateAllScenarios,calculateAtEntryPrice,calculateEntryPrice,DynamicValuationError,
+import {buildDynamicModel,calculateAllScenarios,calculateAtEntryPrice,calculateEntryPrice,DynamicValuationError,parseDecimalInput,
   type DynamicModel,type ScenarioInputs,type ScenarioResult} from "@/lib/orotitan-equity/v3/operational-valuation-engine";
 import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 
@@ -39,6 +39,7 @@ export function OperationalValuationClient(){
   const [ptc,setPtc]=useState(true);
   const [priceInput,setPriceInput]=useState("");
   const [targetReturnInput,setTargetReturnInput]=useState("12.5");
+  const [decimalDrafts,setDecimalDrafts]=useState<Record<string,string>>({});
   // Latest-selection wins even if File.text() resolves out of order.
   const selectionGeneration=useRef(0);
 
@@ -90,6 +91,7 @@ export function OperationalValuationClient(){
       const dynamicModel=buildDynamicModel(payload);
       setData(parsed);setModel(dynamicModel);setInputs(structuredClone(dynamicModel.scenarios));
       setFilename(file.name);setName("BASE");setPtc(true);setTargetReturnInput("12.5");
+      setDecimalDrafts({});
       setPriceInput(String(parsed.referencePrice));
     }catch(err){
       if(generation!==selectionGeneration.current)return;
@@ -105,11 +107,11 @@ export function OperationalValuationClient(){
   }}
   const selected:ScenarioResult|undefined=results?.[name];
   const fair=selected?(ptc?selected.combinedFairValue:selected.coreFairValue):null;
-  const price=Number(priceInput);
+  const price=parseDecimalInput(priceInput);
   const validPrice=priceInput.trim()!==""&&Number.isFinite(price)&&price>0&&price<=100000;
   const upside=fair===null||!validPrice?null:upsideToFairValue(fair,price);
   const safety=fair===null||!validPrice||fair<=0?null:1-price/fair;
-  const targetReturnPercent=Number(targetReturnInput);
+  const targetReturnPercent=parseDecimalInput(targetReturnInput);
   const validTarget=targetReturnInput.trim()!==""&&Number.isFinite(targetReturnPercent)&&
     targetReturnPercent>=0&&targetReturnPercent<=500;
   const simulatedIrr=activeModel&&selected&&validPrice?
@@ -120,15 +122,20 @@ export function OperationalValuationClient(){
   const updateParameter=<K extends keyof ScenarioInputs>(key:K,value:ScenarioInputs[K])=>{
     setInputs(current=>current?{...current,[name]:{...current[name],[key]:value}}:current);
   };
-  const updateForecast=(index:number,key:"emGrowth"|"iaGrowth"|"operatingMargin"|"salesToCapital",raw:string)=>{
-    const value=raw.trim()===""?Number.NaN:Number(raw);
+  const updateForecast=(index:number,key:"emGrowth"|"iaGrowth"|"operatingMargin"|"salesToCapital",value:number)=>{
     setInputs(current=>current?{...current,[name]:{...current[name],forecast:current[name].forecast.map((row,i)=>
       i===index?{...row,[key]:value}:row)}}:current);
+  };
+  const decimalField=(key:string,value:number,onChange:(value:number)=>void,props:Record<string,string>={})=>{
+    const draftKey=`${name}.${key}`;
+    return <input {...props} type="text" inputMode="decimal" value={decimalDrafts[draftKey]??numericValue(value)}
+      onChange={e=>{const raw=e.target.value;setDecimalDrafts(current=>({...current,[draftKey]:raw}));onChange(parseDecimalInput(raw));}}/>;
   };
   const restoreHistorical=()=>{
     if(!model)return;
     setInputs(structuredClone(model.scenarios));setName("BASE");setPtc(true);
     setPriceInput(String(model.referencePrice));setTargetReturnInput("12.5");
+    setDecimalDrafts({});
   };
   const selectedCatalog=catalog.find(item=>`${item.runId}:${item.artifactId}:${item.artifactVersion}`===catalogSelection)??null;
 
@@ -277,14 +284,13 @@ export function OperationalValuationClient(){
           {([
             ["Fiscalité effective %", "taxRate", currentInputs.taxRate*100, (v:number)=>updateParameter("taxRate",v/100)],
             ["WACC core %", "coreWacc", currentInputs.coreWacc*100, (v:number)=>updateParameter("coreWacc",v/100)],
-            ["Croissance terminale %", "terminalGrowth", currentInputs.terminalGrowth*100, (v:number)=>updateParameter("terminalGrowth",v/100)],
+            ["Croissance terminale core %", "coreTerminalGrowth", currentInputs.coreTerminalGrowth*100, (v:number)=>updateParameter("coreTerminalGrowth",v/100)],
             ["ROIIC terminal %", "terminalRoiic", currentInputs.terminalRoiic*100, (v:number)=>updateParameter("terminalRoiic",v/100)],
             ["FCFF stub 2026 · Md€", "stubFcffB", currentInputs.stubFcffB, (v:number)=>updateParameter("stubFcffB",v)],
             ["Dette nette initiale · Md€", "initialNetDebtB", currentInputs.initialNetDebtB, (v:number)=>updateParameter("initialNetDebtB",v)],
             ["Actions externes · M", "externalSharesM", currentInputs.externalSharesM, (v:number)=>updateParameter("externalSharesM",v)],
           ] as const).map(([label,key,value,onChange])=><label key={key} className="block text-xs text-slate-300">
-            {label}<input type="number" step="any" value={numericValue(value)} onChange={e=>onChange(e.target.value.trim()===""?Number.NaN:Number(e.target.value))}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/>
+            {label}{decimalField(String(key),value,onChange,{"aria-label":label,"className":"mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"})}
           </label>)}
         </div>
         <div className="mt-5 overflow-x-auto">
@@ -294,24 +300,21 @@ export function OperationalValuationClient(){
               {currentInputs.forecast.map((row,index)=><tr key={row.year}>
                 <th className="py-2 pr-2 text-left font-medium text-white">{row.year}</th>
                 {(["emGrowth","iaGrowth","operatingMargin"] as const).map(key=><td key={key} className="p-1">
-                  <input aria-label={`${row.year} ${key}`} type="number" step="0.1" value={numericValue(row[key]*100)}
-                    onChange={e=>updateForecast(index,key,e.target.value.trim()===""?"":String(Number(e.target.value)/100))}
-                    className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white"/>
+                  {decimalField(`${row.year}.${key}`,row[key]*100,v=>updateForecast(index,key,v/100),{"aria-label":`${row.year} ${key}`,"className":"w-28 rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white"})}
                 </td>)}
-                <td className="p-1"><input aria-label={`${row.year} sales to capital`} type="number" step="0.1" value={numericValue(row.salesToCapital)}
-                  onChange={e=>updateForecast(index,"salesToCapital",e.target.value)}
-                  className="w-28 rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white"/></td>
+                <td className="p-1">{decimalField(`${row.year}.salesToCapital`,row.salesToCapital,v=>updateForecast(index,"salesToCapital",v),{"aria-label":`${row.year} sales to capital`,"className":"w-28 rounded border border-slate-700 bg-slate-950 px-2 py-2 text-white"})}</td>
               </tr>)}
             </tbody>
           </table>
         </div>
         {ptc&&<fieldset className="mt-5 rounded-lg border border-slate-800 p-4">
           <legend className="px-2 text-sm font-semibold text-white">Acquisition PTC · paramètres de valorisation vérifiés</legend>
-          <p className="text-xs text-slate-400">Les FCFF PTC annuels restent ceux importés. WACC, croissance terminale commune, EV et date de clôture agissent uniquement dans le pont de valorisation documenté.</p>
-          <div className="mt-3 grid gap-3 sm:grid-cols-3">
-            <label className="text-xs text-slate-300">WACC PTC %<input type="number" step="0.1" value={numericValue(currentInputs.ptcWacc*100)} onChange={e=>updateParameter("ptcWacc",e.target.value.trim()===""?Number.NaN:Number(e.target.value)/100)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>
-            <label className="text-xs text-slate-300">Enterprise value PTC · Md€<input type="number" step="0.1" value={numericValue(currentInputs.ptcPurchaseEvB)} onChange={e=>updateParameter("ptcPurchaseEvB",e.target.value.trim()===""?Number.NaN:Number(e.target.value))} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>
-            <label className="text-xs text-slate-300">Date de clôture<input type="date" value={currentInputs.ptcCloseDate} onChange={e=>updateParameter("ptcCloseDate",e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"/></label>
+          <p className="text-xs text-slate-400">Les FCFF PTC annuels restent ceux importés. WACC, croissance terminale PTC et EV agissent uniquement dans le pont de valorisation documenté. La date de clôture reste celle du modèle importé.</p>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <label className="text-xs text-slate-300">WACC PTC %{decimalField("ptcWacc",currentInputs.ptcWacc*100,v=>updateParameter("ptcWacc",v/100),{"aria-label":"WACC PTC %","className":"mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"})}</label>
+            <label className="text-xs text-slate-300">Croissance terminale PTC %{decimalField("ptcTerminalGrowth",currentInputs.ptcTerminalGrowth*100,v=>updateParameter("ptcTerminalGrowth",v/100),{"aria-label":"Croissance terminale PTC %","className":"mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"})}</label>
+            <label className="text-xs text-slate-300">Enterprise value PTC · Md€{decimalField("ptcPurchaseEvB",currentInputs.ptcPurchaseEvB,v=>updateParameter("ptcPurchaseEvB",v),{"aria-label":"Enterprise value PTC · Md€","className":"mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"})}</label>
+            <label className="text-xs text-slate-300">Date de clôture · verrouillée<input type="date" disabled value={model.ptcCloseDate} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-400"/></label>
           </div>
         </fieldset>}
       </section>
@@ -347,11 +350,11 @@ export function OperationalValuationClient(){
           <h2 className="mb-1 text-lg font-semibold text-white">Simuler un prix d&apos;entrée</h2>
           <p className="mb-3 text-xs text-slate-400">Le prix change le TRI calculé sur les flux actionnaires datés du modèle.</p>
           <label htmlFor="test-entry" className="block text-sm text-slate-300">Prix d&apos;achat hypothétique (€/action)</label>
-          <input id="test-entry" type="number" min="0.01" max="100000" step="0.01" value={priceInput}
+          <input id="test-entry" type="text" inputMode="decimal" value={priceInput}
             onChange={e=>setPriceInput(e.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 text-lg text-white"/>
           <label htmlFor="target-return" className="mt-4 block text-sm text-slate-300">Rendement annuel cible (ACT/365, %)</label>
-          <input id="target-return" type="number" min="0" max="500" step="0.1" value={targetReturnInput}
+          <input id="target-return" type="text" inputMode="decimal" value={targetReturnInput}
             onChange={e=>setTargetReturnInput(e.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-4 py-3 text-lg text-white"/>
           <p className="mt-4 text-sm text-slate-300">TRI au prix simulé : <strong className="text-xl text-white">

@@ -8,6 +8,7 @@ import {
   calculateEntryPrice,
   calculateScenario,
   DynamicValuationError,
+  parseDecimalInput,
   restoreHistoricalInputs,
   xirrAct365,
 } from "../lib/orotitan-equity/v3/operational-valuation-engine";
@@ -73,17 +74,27 @@ test("reproduces ACT/365 XIRR and converges numerically",()=>{
   assert.ok(Number.isFinite(result));
 });
 
+test("decimal input accepts comma or dot and rejects incomplete or ambiguous values",()=>{
+  assert.equal(parseDecimalInput(" 12,375 "),12.375);
+  assert.equal(parseDecimalInput("12.375"),12.375);
+  for(const invalid of [""," ","12,","12.","1,234.5","1.234,5","abc","Infinity"])
+    assert.ok(Number.isNaN(parseDecimalInput(invalid)),invalid);
+});
+
 test("rejects invalid inputs and requires WACC above terminal growth",()=>{
   const model=buildDynamicModel(modelFixture());
-  const invalid={...model.scenarios.BASE,coreWacc:model.scenarios.BASE.terminalGrowth};
-  throwsCode(()=>calculateScenario(model,invalid),"WACC_MUST_EXCEED_TERMINAL_GROWTH");
+  const invalid={...model.scenarios.BASE,coreWacc:model.scenarios.BASE.coreTerminalGrowth};
+  throwsCode(()=>calculateScenario(model,invalid),"CORE_WACC_MUST_EXCEED_TERMINAL_GROWTH");
+  const invalidPtc={...model.scenarios.BASE,ptcWacc:model.scenarios.BASE.ptcTerminalGrowth};
+  throwsCode(()=>calculateScenario(model,invalidPtc),"PTC_WACC_MUST_EXCEED_TERMINAL_GROWTH");
   const noReinvestment={...model.scenarios.BASE,forecast:model.scenarios.BASE.forecast.map((row,i)=>
     i===0?{...row,salesToCapital:0}:row)};
   throwsCode(()=>calculateScenario(model,noReinvestment),"SALES_TO_CAPITAL_0_INVALID");
   const result=calculateAllScenarios(model).BASE;
   throwsCode(()=>calculateAtEntryPrice(model,result,0,true),"ENTRY_PRICE_INVALID");
   throwsCode(()=>calculateEntryPrice(model,result,Number.NaN,true),"TARGET_YIELD_INVALID");
-  throwsCode(()=>xirrAct365([["2020-01-01",-100],["2020-01-01",50]]),"XIRR_NO_CONVERGENCE");
+  throwsCode(()=>xirrAct365([["2020-01-01",-100],["2020-01-01",50]]),"CASHFLOW_DATES_NOT_STRICTLY_INCREASING");
+  throwsCode(()=>xirrAct365([["2020-01-01",-100],["2021-01-01",200],["2022-01-01",-150],["2023-01-01",100]]),"CASHFLOW_SIGNS_INVALID");
 });
 
 test("intrinsic value responds to operating and discount assumptions, not entry price",()=>{
@@ -96,7 +107,7 @@ test("intrinsic value responds to operating and discount assumptions, not entry 
     ({...row,salesToCapital:row.salesToCapital-.3}))};
   const lowerTerminalRoiic={...model.scenarios.BASE,terminalRoiic:model.scenarios.BASE.terminalRoiic-.04};
   const lowerWacc={...model.scenarios.BASE,coreWacc:.07};
-  const higherGrowth={...model.scenarios.BASE,terminalGrowth:.03};
+  const higherGrowth={...model.scenarios.BASE,coreTerminalGrowth:.03};
   assert.ok(calculateScenario(model,softerMargin).coreFairValue<baseline.coreFairValue);
   assert.ok(calculateScenario(model,higherTax).coreFairValue<baseline.coreFairValue);
   assert.ok(calculateScenario(model,lowerSalesToCapital).coreFairValue<baseline.coreFairValue);
@@ -105,6 +116,19 @@ test("intrinsic value responds to operating and discount assumptions, not entry 
   assert.ok(calculateScenario(model,higherGrowth).coreFairValue>baseline.coreFairValue);
   const modelWithNewReference={...model,referencePrice:20};
   assert.equal(calculateAllScenarios(modelWithNewReference).BASE.coreFairValue,baseline.coreFairValue);
+});
+
+test("core and PTC terminal growths affect only their own valuation components",()=>{
+  const model=buildDynamicModel(modelFixture());
+  const baseline=calculateScenario(model,model.scenarios.BASE);
+  const changedCore=calculateScenario(model,{...model.scenarios.BASE,coreTerminalGrowth:.03});
+  assert.notEqual(changedCore.coreFairValue,baseline.coreFairValue);
+  assert.equal(changedCore.ptcNpvB,baseline.ptcNpvB);
+  const changedPtc=calculateScenario(model,{...model.scenarios.BASE,ptcTerminalGrowth:.03});
+  assert.equal(changedPtc.coreFairValue,baseline.coreFairValue);
+  assert.notEqual(changedPtc.ptcNpvB,baseline.ptcNpvB);
+  assert.equal(model.ptcCloseDate,"2027-09-30");
+  assert.equal("ptcCloseDate" in model.scenarios.BASE,false);
 });
 
 test("higher purchase price lowers XIRR and higher target yield lowers entry price",()=>{
@@ -132,4 +156,10 @@ test("PTC calculations use imported FCFF and reset restores cloned historical as
 test("the feature branch has Vercel automatic deployments disabled",()=>{
   const config=JSON.parse(readFileSync(new URL("../vercel.json",import.meta.url),"utf8"));
   assert.equal(config.git?.deploymentEnabled?.["feat/orotitan-p12-p13-dynamic-valuation"],false);
+});
+
+test("PTC close date is displayed as locked and cannot be edited in the cockpit",()=>{
+  const client=readFileSync(new URL("../app/admin/orotitan/valuation/operational-valuation-client.tsx",import.meta.url),"utf8");
+  assert.match(client,/Date de clôture · verrouillée<input type="date" disabled value=\{model\.ptcCloseDate\}/);
+  assert.doesNotMatch(client,/updateParameter\("ptcCloseDate"/);
 });

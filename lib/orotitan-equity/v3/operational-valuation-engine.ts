@@ -3,6 +3,10 @@ import {
   SCENARIOS,
   type ScenarioName,
 } from "./operational-valuation-view";
+import {
+  xirrAct365 as solveUniqueShareholderXirr,
+  OperationalReturnInputError,
+} from "./operational-return-engine";
 
 const ACT_365_DAYS = 365;
 const CORE_INTEREST = 0.04 * 0.76;
@@ -30,13 +34,13 @@ export type ScenarioInputs = {
   taxRate: number;
   coreWacc: number;
   ptcWacc: number;
-  terminalGrowth: number;
+  coreTerminalGrowth: number;
+  ptcTerminalGrowth: number;
   terminalRoiic: number;
   stubFcffB: number;
   initialNetDebtB: number;
   externalSharesM: number;
   ptcPurchaseEvB: number;
-  ptcCloseDate: string;
 };
 
 export type DynamicModel = {
@@ -47,6 +51,7 @@ export type DynamicModel = {
   fy26IaRevenueB: number;
   fy26EbitB: number;
   dividendsPerShare: number[];
+  readonly ptcCloseDate: string;
   scenarios: Record<ScenarioName, ScenarioInputs>;
 };
 
@@ -126,42 +131,24 @@ function presentValue(value: number, rate: number, years: number): number {
   return value / (1 + rate) ** years;
 }
 
-function xnpv(rate: number, flows: ReadonlyArray<readonly [string, number]>): number {
-  const start = flows[0][0];
-  return flows.reduce((sum, [date, amount]) => sum + presentValue(amount, rate, yearFraction(start, date)), 0);
+/** Parse one ungrouped decimal using either decimal mark; incomplete/ambiguous input is invalid. */
+export function parseDecimalInput(input: string): number {
+  const value = input.trim();
+  if (!value || /[.,]$/.test(value) || /[.,].*[.,]/.test(value)) return Number.NaN;
+  if (!/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(value)) return Number.NaN;
+  const parsed = Number(value.replace(",", "."));
+  return Number.isFinite(parsed) ? parsed : Number.NaN;
 }
 
-/** ACT/365 XIRR solved with a bracketed bisection, so it cannot jump roots. */
+/** ACT/365 XIRR delegates to the single-initial-outflow solver, which has a unique root. */
 export function xirrAct365(flows: ReadonlyArray<readonly [string, number]>): number {
-  if (flows.length < 2 || flows.some(([date, value]) => !Number.isFinite(value) || !Number.isFinite(Date.parse(`${date}T00:00:00Z`)))) {
-    return fail("CASHFLOWS_INVALID");
+  if (!Array.isArray(flows)) return fail("CASHFLOWS_INVALID");
+  try {
+    return solveUniqueShareholderXirr(flows.map(([date, amount]) => ({ date, amount })));
+  } catch (error) {
+    if (error instanceof OperationalReturnInputError) return fail(error.code);
+    return fail("XIRR_NO_CONVERGENCE");
   }
-  if (!flows.some(([, value]) => value < 0) || !flows.some(([, value]) => value > 0)) return fail("CASHFLOWS_NO_SIGN_CHANGE");
-  let low = -0.999999;
-  let high = 1;
-  let lowValue = xnpv(low, flows);
-  let highValue = xnpv(high, flows);
-  while (lowValue * highValue > 0 && high < 1_000_000) {
-    high = high * 2 + 1;
-    highValue = xnpv(high, flows);
-  }
-  if (!Number.isFinite(lowValue) || !Number.isFinite(highValue) || lowValue * highValue > 0) return fail("XIRR_NO_CONVERGENCE");
-  for (let iteration = 0; iteration < 160; iteration += 1) {
-    const middle = (low + high) / 2;
-    const value = xnpv(middle, flows);
-    if (!Number.isFinite(value)) return fail("XIRR_NO_CONVERGENCE");
-    if (Math.abs(value) <= 1e-13) return middle;
-    if ((value > 0) === (lowValue > 0)) {
-      low = middle;
-      lowValue = value;
-    } else {
-      high = middle;
-      highValue = value;
-    }
-  }
-  const root = (low + high) / 2;
-  if (Math.abs(xnpv(root, flows)) > 1e-10) return fail("XIRR_NO_CONVERGENCE");
-  return root;
 }
 
 /** Builds a local, non-authoritative engine model from one imported operational JSON. */
@@ -182,6 +169,8 @@ export function buildDynamicModel(payload: unknown): DynamicModel {
   const baseScenario = object(rawScenarios.BASE, "SCENARIO_BASE_INVALID");
   const baseReturn = object(baseScenario.core_return_detail, "RETURN_DETAIL_INVALID");
   const exitDate = isoDate(baseReturn.exit_date, "EXIT_DATE_INVALID");
+  const ptcCloseDate = isoDate(assumptions.ptc_future_close_date, "PTC_CLOSE_DATE_INVALID");
+  if (ptcCloseDate <= valuationDate || ptcCloseDate >= exitDate) return fail("PTC_CLOSE_DATE_OUT_OF_RANGE");
   const scenarios = {} as Record<ScenarioName, ScenarioInputs>;
   for (const name of SCENARIOS) {
     const source = object(rawScenarios[name], `SCENARIO_${name}_INVALID`);
@@ -237,13 +226,13 @@ export function buildDynamicModel(payload: unknown): DynamicModel {
       taxRate: taxRate ?? 0,
       coreWacc: finite(source.core_wacc, `CORE_WACC_${name}_INVALID`, 0.000001, 1),
       ptcWacc: finite(source.ptc_wacc, `PTC_WACC_${name}_INVALID`, 0.000001, 1),
-      terminalGrowth: terminal.growth,
+      coreTerminalGrowth: terminal.growth,
+      ptcTerminalGrowth: terminal.growth,
       terminalRoiic: terminal.roiic,
       stubFcffB: finite(source.stub_fcff_hypothesis_b, `STUB_FCFF_${name}_INVALID`),
       initialNetDebtB: finite(source.net_debt_proxy_b, `NET_DEBT_${name}_INVALID`),
       externalSharesM: finite(source.external_shares_proxy_m, `SHARES_${name}_INVALID`, 0.001),
       ptcPurchaseEvB: finite(assumptions.ptc_ev_eur_b, "PTC_PURCHASE_INVALID", 0.001),
-      ptcCloseDate: isoDate(assumptions.ptc_future_close_date, "PTC_CLOSE_DATE_INVALID"),
     };
   }
   return {
@@ -254,6 +243,7 @@ export function buildDynamicModel(payload: unknown): DynamicModel {
     fy26IaRevenueB,
     fy26EbitB,
     dividendsPerShare,
+    ptcCloseDate,
     scenarios,
   };
 }
@@ -263,14 +253,15 @@ function validateInputs(model: DynamicModel, input: ScenarioInputs): void {
   finite(input.taxRate, "TAX_INVALID", 0, 0.75);
   finite(input.coreWacc, "CORE_WACC_INVALID", 0.000001, 1);
   finite(input.ptcWacc, "PTC_WACC_INVALID", 0.000001, 1);
-  finite(input.terminalGrowth, "TERMINAL_GROWTH_INVALID", -0.05, 0.2);
+  finite(input.coreTerminalGrowth, "CORE_TERMINAL_GROWTH_INVALID", -0.05, 0.2);
+  finite(input.ptcTerminalGrowth, "PTC_TERMINAL_GROWTH_INVALID", -0.05, 0.2);
   finite(input.terminalRoiic, "TERMINAL_ROIIC_INVALID", 0.000001, 2);
-  if (input.coreWacc <= input.terminalGrowth || input.ptcWacc <= input.terminalGrowth) return fail("WACC_MUST_EXCEED_TERMINAL_GROWTH");
+  if (input.coreWacc <= input.coreTerminalGrowth) return fail("CORE_WACC_MUST_EXCEED_TERMINAL_GROWTH");
+  if (input.ptcWacc <= input.ptcTerminalGrowth) return fail("PTC_WACC_MUST_EXCEED_TERMINAL_GROWTH");
   finite(input.stubFcffB, "STUB_FCFF_INVALID");
   finite(input.initialNetDebtB, "NET_DEBT_INVALID");
   finite(input.externalSharesM, "SHARES_INVALID", 0.001);
   finite(input.ptcPurchaseEvB, "PTC_PURCHASE_INVALID", 0.001);
-  isoDate(input.ptcCloseDate, "PTC_CLOSE_DATE_INVALID");
   for (const [index, row] of input.forecast.entries()) {
     finite(row.emGrowth, `EM_GROWTH_${index}_INVALID`, -0.95, 2);
     finite(row.iaGrowth, `IA_GROWTH_${index}_INVALID`, -0.95, 2);
@@ -279,7 +270,6 @@ function validateInputs(model: DynamicModel, input: ScenarioInputs): void {
     finite(row.importedPtcFcffB, `PTC_FCFF_${index}_INVALID`);
     isoDate(row.date, `FORECAST_DATE_${index}_INVALID`);
   }
-  if (input.ptcCloseDate <= model.valuationDate || input.ptcCloseDate >= model.exitDate) return fail("PTC_CLOSE_DATE_OUT_OF_RANGE");
 }
 
 function forecastsFor(model: DynamicModel, input: ScenarioInputs): ForecastResult[] {
@@ -362,18 +352,18 @@ export function calculateScenario(model: DynamicModel, input: ScenarioInputs): S
   validateInputs(model, input);
   const forecast = forecastsFor(model, input);
   const last = forecast[forecast.length - 1];
-  const terminalNopat = last.nopatB * (1 + input.terminalGrowth);
-  const coreTerminalValueB = terminalNopat * (1 - input.terminalGrowth / input.terminalRoiic) /
-    (input.coreWacc - input.terminalGrowth);
+  const terminalNopat = last.nopatB * (1 + input.coreTerminalGrowth);
+  const coreTerminalValueB = terminalNopat * (1 - input.coreTerminalGrowth / input.terminalRoiic) /
+    (input.coreWacc - input.coreTerminalGrowth);
   const coreEnterpriseValueB =
     presentValue(input.stubFcffB, input.coreWacc, yearFraction(model.valuationDate, "2026-12-31")) +
     forecast.reduce((sum, row) => sum + presentValue(row.coreFcffB, input.coreWacc, row.timeYears), 0) +
     presentValue(coreTerminalValueB, input.coreWacc, yearFraction(model.valuationDate, "2031-12-31"));
-  const ptcTerminalValueB = last.importedPtcFcffB * (1 + input.terminalGrowth) /
-    (input.ptcWacc - input.terminalGrowth);
+  const ptcTerminalValueB = last.importedPtcFcffB * (1 + input.ptcTerminalGrowth) /
+    (input.ptcWacc - input.ptcTerminalGrowth);
   const ptcPresentValueB = forecast.reduce((sum, row) => sum + presentValue(row.importedPtcFcffB, input.ptcWacc, row.timeYears), 0) +
     presentValue(ptcTerminalValueB, input.ptcWacc, yearFraction(model.valuationDate, "2031-12-31"));
-  const ptcPurchasePresentValueB = presentValue(input.ptcPurchaseEvB, input.ptcWacc, yearFraction(model.valuationDate, input.ptcCloseDate));
+  const ptcPurchasePresentValueB = presentValue(input.ptcPurchaseEvB, input.ptcWacc, yearFraction(model.valuationDate, model.ptcCloseDate));
   const ptcNpvB = ptcPresentValueB - ptcPurchasePresentValueB;
   const sharesB = input.externalSharesM / 1000;
   const coreFairValue = (coreEnterpriseValueB - input.initialNetDebtB) / sharesB;
