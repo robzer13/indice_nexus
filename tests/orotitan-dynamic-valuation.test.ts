@@ -14,7 +14,7 @@ import {
 } from "../lib/orotitan-equity/v3/operational-valuation-engine";
 import {SCENARIOS,OperationalValuationInputError} from "../lib/orotitan-equity/v3/operational-valuation-view";
 import {entryPriceForTargetReturn,xirrAtPurchasePrice} from "../lib/orotitan-equity/v3/operational-return-engine";
-import {LatestImportGuard,parseOperationalImport} from "../lib/orotitan-equity/v3/operational-import";
+import {LatestImportGuard,parseOperationalImport,QUALIFIED_SCHNEIDER_DCF_SHA256,sha256Hex} from "../lib/orotitan-equity/v3/operational-import";
 
 const modelFixture=()=>{
   const rates={BEAR:[.04,.03,.025],BASE:[.09,.06,.2],BULL:[.13,.08,.25]} as const;
@@ -167,7 +167,7 @@ test("PTC close date is displayed as locked and cannot be edited in the cockpit"
 });
 
 test("compatible import exposes both P1.1 returns and the Schneider DCF",()=>{
-  const imported=parseOperationalImport(modelFixture());
+  const imported=parseOperationalImport(modelFixture(),QUALIFIED_SCHNEIDER_DCF_SHA256);
   assert.ok(imported.dynamicModel);
   assert.equal(imported.dcfCompatibilityError,null);
   const flows=imported.returns.scenarios.BASE.coreCashflows;
@@ -178,7 +178,7 @@ test("compatible import exposes both P1.1 returns and the Schneider DCF",()=>{
 test("P1.1-valid import keeps the return simulator when DCF conventions are incompatible",()=>{
   const payload=modelFixture();
   delete (payload.analyst_assumptions as Record<string,unknown>).economic_external_shares_proxy_m;
-  const imported=parseOperationalImport(payload);
+  const imported=parseOperationalImport(payload,QUALIFIED_SCHNEIDER_DCF_SHA256);
   assert.ok(imported.returns);
   assert.equal(imported.valuation,null);
   assert.equal(imported.dynamicModel,null);
@@ -189,10 +189,33 @@ test("P1.1-valid import keeps the return simulator when DCF conventions are inco
 });
 
 test("invalid P1.1 imports are rejected instead of falling back to stale results",()=>{
-  assert.throws(()=>parseOperationalImport({}),OperationalValuationInputError);
+  assert.throws(()=>parseOperationalImport({},"0".repeat(64)),OperationalValuationInputError);
   const payload=modelFixture();
   payload.identity.valuation_lock="CREATED";
-  assert.throws(()=>parseOperationalImport(payload),/AUTHORITY_CONFLICT/);
+  assert.throws(()=>parseOperationalImport(payload,"0".repeat(64)),/AUTHORITY_CONFLICT/);
+});
+
+test("the configured qualified SHA-256 admits DCF",()=>{
+  const original=parseOperationalImport(modelFixture(),QUALIFIED_SCHNEIDER_DCF_SHA256);
+  assert.ok(original.dynamicModel);
+});
+
+test("modified file bytes fail DCF admission but keep valid P1.1 flows",async()=>{
+  const modifiedPayload=modelFixture();
+  modifiedPayload.observations.FY2026_em_consensus_sales_b+=.1;
+  const modifiedBytes=new TextEncoder().encode(JSON.stringify(modifiedPayload));
+  const modifiedSha=await sha256Hex(modifiedBytes.buffer as ArrayBuffer);
+  assert.notEqual(modifiedSha,QUALIFIED_SCHNEIDER_DCF_SHA256);
+  const imported=parseOperationalImport(modifiedPayload,modifiedSha);
+  assert.equal(imported.dynamicModel,null);
+  assert.equal(imported.valuation,null);
+  assert.equal(imported.dcfCompatibilityError,"DCF_SOURCE_HASH_UNQUALIFIED");
+  assert.ok(Number.isFinite(xirrAtPurchasePrice(imported.returns.scenarios.BASE.coreCashflows,200)));
+});
+
+test("SHA-256 is computed from the exact byte buffer",async()=>{
+  const bytes=new TextEncoder().encode("abc");
+  assert.equal(await sha256Hex(bytes.buffer as ArrayBuffer),"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 });
 
 test("successive file selections ignore stale reads and replace prior mode state",async()=>{
@@ -200,18 +223,18 @@ test("successive file selections ignore stale reads and replace prior mode state
   const visible:{current:{filename:string;result:ReturnType<typeof parseOperationalImport>}|null}={current:null};
   let resolveFirst!:(payload:unknown)=>void;
   const firstPayload=new Promise<unknown>(resolve=>{resolveFirst=resolve;});
-  const load=(filename:string,payload:Promise<unknown>)=>{
+  const load=(filename:string,payload:Promise<unknown>,sourceSha256:string)=>{
     const ticket=guard.begin();
     visible.current=null;
     return payload.then(value=>{
       if(!guard.isCurrent(ticket))return;
-      visible.current={filename,result:parseOperationalImport(value)};
+      visible.current={filename,result:parseOperationalImport(value,sourceSha256)};
     });
   };
-  const first=load("compatible.json",firstPayload);
+  const first=load("compatible.json",firstPayload,QUALIFIED_SCHNEIDER_DCF_SHA256);
   const incompatible=modelFixture();
   incompatible.scenarios.BASE.forecast_fcff_b=[];
-  await load("returns-only.json",Promise.resolve(incompatible));
+  await load("returns-only.json",Promise.resolve(incompatible),"0".repeat(64));
   assert.equal(visible.current?.filename,"returns-only.json");
   assert.equal(visible.current?.result.dynamicModel,null);
   resolveFirst(modelFixture());

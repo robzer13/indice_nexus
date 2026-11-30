@@ -6,7 +6,7 @@ import {OperationalValuationInputError,SCENARIOS,
 import {calculateAllScenarios,calculateAtEntryPrice,calculateEntryPrice,DynamicValuationError,parseDecimalInput,
   type DynamicModel,type ScenarioInputs,type ScenarioResult} from "@/lib/orotitan-equity/v3/operational-valuation-engine";
 import {entryPriceForTargetReturn,xirrAtPurchasePrice} from "@/lib/orotitan-equity/v3/operational-return-engine";
-import {LatestImportGuard,parseOperationalImport} from "@/lib/orotitan-equity/v3/operational-import";
+import {LatestImportGuard,parseOperationalImport,sha256Hex} from "@/lib/orotitan-equity/v3/operational-import";
 import type {ValuationCatalogEntry} from "@/lib/orotitan-equity/v3/valuation-artifact-catalog-v1";
 
 const euro=(x:number)=>x.toLocaleString("fr-FR",{style:"currency",currency:"EUR",maximumFractionDigits:2});
@@ -91,10 +91,13 @@ export function OperationalValuationClient(){
       setError("Fichier vide ou trop volumineux (3 Mo maximum).");return;
     }
     try{
-      const fileContents=await file.text();
+      const fileBytes=await file.arrayBuffer();
       if(!selectionGeneration.current.isCurrent(generation))return;
+      const sourceSha256=await sha256Hex(fileBytes);
+      if(!selectionGeneration.current.isCurrent(generation))return;
+      const fileContents=new TextDecoder("utf-8",{fatal:true}).decode(fileBytes);
       const payload=JSON.parse(fileContents) as unknown;
-      const imported=parseOperationalImport(payload);
+      const imported=parseOperationalImport(payload,sourceSha256);
       setReturns(imported.returns);setData(imported.valuation);setModel(imported.dynamicModel);setDcfCompatibilityError(imported.dcfCompatibilityError);
       if(imported.dynamicModel){
         setInputs(structuredClone(imported.dynamicModel.scenarios));setMode("DCF");
@@ -265,7 +268,9 @@ export function OperationalValuationClient(){
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div><h2 className="text-lg font-semibold text-white">Mode disponible</h2>
           <p className="mt-1 text-xs text-slate-400">Run : <code>{returns.runId}</code> · Cutoff : {returns.cutoff}</p>
-          {dcfCompatibilityError&&<p className="mt-2 text-xs text-amber-200">DCF Schneider indisponible pour cet import ({dcfCompatibilityError}). Le simulateur de rendement P1.1 reste disponible.</p>}
+          {dcfCompatibilityError&&<p className="mt-2 text-xs text-amber-200">{dcfCompatibilityError==="DCF_SOURCE_HASH_UNQUALIFIED"
+            ?"Le DCF Schneider est temporairement réservé au fichier original qualifié (empreinte SHA-256 des octets importés)."
+            :`DCF Schneider indisponible pour cet import (${dcfCompatibilityError}).`} Le simulateur de rendement P1.1 reste disponible.</p>}
         </div>
         <div className="flex flex-wrap gap-2" role="group" aria-label="Choisir le mode de simulation">
           <button type="button" aria-pressed={mode==="RETURN"} onClick={()=>setMode("RETURN")}
