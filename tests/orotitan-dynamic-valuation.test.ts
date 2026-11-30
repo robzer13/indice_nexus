@@ -12,7 +12,9 @@ import {
   restoreHistoricalInputs,
   xirrAct365,
 } from "../lib/orotitan-equity/v3/operational-valuation-engine";
-import {SCENARIOS} from "../lib/orotitan-equity/v3/operational-valuation-view";
+import {SCENARIOS,OperationalValuationInputError} from "../lib/orotitan-equity/v3/operational-valuation-view";
+import {entryPriceForTargetReturn,xirrAtPurchasePrice} from "../lib/orotitan-equity/v3/operational-return-engine";
+import {LatestImportGuard,parseOperationalImport} from "../lib/orotitan-equity/v3/operational-import";
 
 const modelFixture=()=>{
   const rates={BEAR:[.04,.03,.025],BASE:[.09,.06,.2],BULL:[.13,.08,.25]} as const;
@@ -162,4 +164,58 @@ test("PTC close date is displayed as locked and cannot be edited in the cockpit"
   const client=readFileSync(new URL("../app/admin/orotitan/valuation/operational-valuation-client.tsx",import.meta.url),"utf8");
   assert.match(client,/Date de clôture · verrouillée<input type="date" disabled value=\{model\.ptcCloseDate\}/);
   assert.doesNotMatch(client,/updateParameter\("ptcCloseDate"/);
+});
+
+test("compatible import exposes both P1.1 returns and the Schneider DCF",()=>{
+  const imported=parseOperationalImport(modelFixture());
+  assert.ok(imported.dynamicModel);
+  assert.equal(imported.dcfCompatibilityError,null);
+  const flows=imported.returns.scenarios.BASE.coreCashflows;
+  assert.ok(Number.isFinite(xirrAtPurchasePrice(flows,200)));
+  assert.ok(entryPriceForTargetReturn(flows,.125)>0);
+});
+
+test("P1.1-valid import keeps the return simulator when DCF conventions are incompatible",()=>{
+  const payload=modelFixture();
+  delete (payload.analyst_assumptions as Record<string,unknown>).economic_external_shares_proxy_m;
+  const imported=parseOperationalImport(payload);
+  assert.ok(imported.returns);
+  assert.equal(imported.valuation,null);
+  assert.equal(imported.dynamicModel,null);
+  assert.equal(imported.dcfCompatibilityError,"SHARES_INVALID");
+  const flows=imported.returns.scenarios.BASE.combinedCashflows;
+  assert.ok(Number.isFinite(xirrAtPurchasePrice(flows,200)));
+  assert.ok(entryPriceForTargetReturn(flows,.125)>0);
+});
+
+test("invalid P1.1 imports are rejected instead of falling back to stale results",()=>{
+  assert.throws(()=>parseOperationalImport({}),OperationalValuationInputError);
+  const payload=modelFixture();
+  payload.identity.valuation_lock="CREATED";
+  assert.throws(()=>parseOperationalImport(payload),/AUTHORITY_CONFLICT/);
+});
+
+test("successive file selections ignore stale reads and replace prior mode state",async()=>{
+  const guard=new LatestImportGuard();
+  const visible:{current:{filename:string;result:ReturnType<typeof parseOperationalImport>}|null}={current:null};
+  let resolveFirst!:(payload:unknown)=>void;
+  const firstPayload=new Promise<unknown>(resolve=>{resolveFirst=resolve;});
+  const load=(filename:string,payload:Promise<unknown>)=>{
+    const ticket=guard.begin();
+    visible.current=null;
+    return payload.then(value=>{
+      if(!guard.isCurrent(ticket))return;
+      visible.current={filename,result:parseOperationalImport(value)};
+    });
+  };
+  const first=load("compatible.json",firstPayload);
+  const incompatible=modelFixture();
+  incompatible.scenarios.BASE.forecast_fcff_b=[];
+  await load("returns-only.json",Promise.resolve(incompatible));
+  assert.equal(visible.current?.filename,"returns-only.json");
+  assert.equal(visible.current?.result.dynamicModel,null);
+  resolveFirst(modelFixture());
+  await first;
+  assert.equal(visible.current?.filename,"returns-only.json");
+  assert.equal(visible.current?.result.dynamicModel,null);
 });
