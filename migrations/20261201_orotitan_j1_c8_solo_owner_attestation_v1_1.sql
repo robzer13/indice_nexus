@@ -20,6 +20,15 @@ ALTER TABLE public.orotitan_j0_c8_acceptance_control_v1
  ADD COLUMN IF NOT EXISTS solo_j1_owner_enabled boolean NOT NULL DEFAULT false,
  ADD COLUMN IF NOT EXISTS solo_j1_amendment_ref text,
  ADD COLUMN IF NOT EXISTS solo_j1_amendment_sha256 text;
+-- A J1 acceptance binds one exact authority across the global and milestone
+-- locks. Preserve J0 tokens while allowing that same J1 authority at both locks.
+ALTER TABLE public.orotitan_j0_c8_acceptance_control_v1
+ DROP CONSTRAINT IF EXISTS j0_c8_disabled_without_authority;
+ALTER TABLE public.orotitan_j0_c8_acceptance_control_v1
+ ADD CONSTRAINT j0_c8_disabled_without_authority CHECK(
+  (enabled=false AND activation_authority_ref IS NULL) OR
+  (enabled=true AND activation_authority_ref IS NOT NULL AND
+   activation_authority_ref ~ '^GO_ACCEPT_J[0-8]_[A-Z0-9_]{8,120}$'));
 ALTER TABLE public.orotitan_j0_c8_acceptance_control_v1
  DROP CONSTRAINT IF EXISTS j1_c8_solo_ratification_guard;
 ALTER TABLE public.orotitan_j0_c8_acceptance_control_v1
@@ -27,6 +36,7 @@ ALTER TABLE public.orotitan_j0_c8_acceptance_control_v1
   (solo_j1_owner_enabled=false AND solo_j1_amendment_ref IS NULL AND
    solo_j1_amendment_sha256 IS NULL)
   OR (solo_j1_owner_enabled=true AND solo_j1_amendment_ref IS NOT NULL AND
+   solo_j1_amendment_sha256 IS NOT NULL AND
    solo_j1_amendment_sha256='b7b5a42a341118bd12e64c086640ec9f5ffd7082476dbb6152136cab519e462e' AND
    solo_j1_amendment_ref ~
     '^https://github[.]com/robzer13/indice_nexus/blob/[a-f0-9]{40}/docs/audits/[a-zA-Z0-9_.-]+[.]md$'));
@@ -79,12 +89,15 @@ ALTER TABLE public.orotitan_j0_c8_reviews_v1
      technical_review,reviewer_label)) OR
     (milestone_code<>'J1' AND technical_review IS NULL)))
   OR (governance_mode='SOLO_OWNER' AND milestone_code='J0' AND
-   auth_provider='SUPABASE_AUTH' AND owner_user_id IS NOT NULL AND
+   auth_provider IS NOT NULL AND auth_provider='SUPABASE_AUTH' AND
+   owner_user_id IS NOT NULL AND amendment_ref IS NOT NULL AND amendment_sha256 IS NOT NULL AND
    amendment_ref ~ '^https://github[.]com/robzer13/indice_nexus/blob/[a-f0-9]{40}/docs/audits/[a-zA-Z0-9_.-]+[.]md$' AND
    amendment_sha256 ~ '^[a-f0-9]{64}$' AND technical_review IS NULL)
   OR (governance_mode='SOLO_OWNER' AND milestone_code='J1' AND
-   auth_provider='SUPABASE_AUTH' AND owner_user_id IS NOT NULL AND
+   auth_provider IS NOT NULL AND auth_provider='SUPABASE_AUTH' AND
+   owner_user_id IS NOT NULL AND amendment_ref IS NOT NULL AND amendment_sha256 IS NOT NULL AND
    amendment_ref ~ '^https://github[.]com/robzer13/indice_nexus/blob/[a-f0-9]{40}/docs/audits/[a-zA-Z0-9_.-]+[.]md$' AND
+   amendment_sha256 IS NOT NULL AND
    amendment_sha256='b7b5a42a341118bd12e64c086640ec9f5ffd7082476dbb6152136cab519e462e' AND
    public.orotitan_j1_c8_technical_review_valid_v1(technical_review,reviewer_label)));
 
@@ -95,13 +108,18 @@ ALTER TABLE public.orotitan_j0_c8_decisions_v1
   (governance_mode='STANDARD_TWO_PERSON' AND auth_provider IS NULL AND
    owner_user_id IS NULL AND amendment_ref IS NULL AND amendment_sha256 IS NULL)
   OR (governance_mode='SOLO_OWNER' AND milestone_code='J0' AND
-   auth_provider='SUPABASE_AUTH' AND owner_user_id IS NOT NULL AND
+   auth_provider IS NOT NULL AND auth_provider='SUPABASE_AUTH' AND
+   owner_user_id IS NOT NULL AND amendment_ref IS NOT NULL AND amendment_sha256 IS NOT NULL AND
    amendment_ref ~ '^https://github[.]com/robzer13/indice_nexus/blob/[a-f0-9]{40}/docs/audits/[a-zA-Z0-9_.-]+[.]md$' AND
-   amendment_sha256 ~ '^[a-f0-9]{64}$' AND decision_sha256 ~ '^[a-f0-9]{64}$')
+   amendment_sha256 ~ '^[a-f0-9]{64}$' AND decision_sha256 IS NOT NULL AND
+   decision_sha256 ~ '^[a-f0-9]{64}$')
   OR (governance_mode='SOLO_OWNER' AND milestone_code='J1' AND
-   auth_provider='SUPABASE_AUTH' AND owner_user_id IS NOT NULL AND
+   auth_provider IS NOT NULL AND auth_provider='SUPABASE_AUTH' AND
+   owner_user_id IS NOT NULL AND amendment_ref IS NOT NULL AND amendment_sha256 IS NOT NULL AND
    amendment_ref ~ '^https://github[.]com/robzer13/indice_nexus/blob/[a-f0-9]{40}/docs/audits/[a-zA-Z0-9_.-]+[.]md$' AND
+   amendment_sha256 IS NOT NULL AND
    amendment_sha256='b7b5a42a341118bd12e64c086640ec9f5ffd7082476dbb6152136cab519e462e' AND
+   decision_sha256 IS NOT NULL AND
    decision_sha256 ~ '^[a-f0-9]{64}$'));
 
 -- J1-only owner preparation RPC. The historical J0 overload and its pins stay intact.
@@ -210,6 +228,8 @@ BEGIN
  IF NOT FOUND OR v_control.enabled IS DISTINCT FROM true OR
   v_control.activation_authority_ref IS NULL
  THEN RAISE EXCEPTION 'J1_C8_ACCEPTANCE_LOCKED';END IF;
+ IF v_control.activation_authority_ref IS DISTINCT FROM p_authority_ref
+ THEN RAISE EXCEPTION 'J1_C8_GLOBAL_AUTHORITY_REF_INVALID';END IF;
  IF v_control.solo_j1_owner_enabled IS DISTINCT FROM true OR
   v_control.solo_j1_amendment_ref IS DISTINCT FROM p_amendment_ref OR
   v_control.solo_j1_amendment_sha256 IS DISTINCT FROM p_amendment_sha256
@@ -386,6 +406,8 @@ BEGIN
  IF NOT FOUND OR v_control.enabled IS DISTINCT FROM true OR
   v_control.activation_authority_ref IS NULL
  THEN RAISE EXCEPTION 'J1_C8_ACCEPTANCE_LOCKED';END IF;
+ IF v_control.activation_authority_ref IS DISTINCT FROM p_authority_ref
+ THEN RAISE EXCEPTION 'J1_C8_GLOBAL_AUTHORITY_REF_INVALID';END IF;
  IF v_control.solo_j1_owner_enabled IS DISTINCT FROM false
  THEN RAISE EXCEPTION 'J1_C8_GOVERNANCE_MODE_MISMATCH';END IF;
  SELECT * INTO v_review FROM public.orotitan_j0_c8_reviews_v1 WHERE review_id=p_review_id;

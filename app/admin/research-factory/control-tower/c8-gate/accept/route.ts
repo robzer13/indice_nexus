@@ -2,7 +2,7 @@ import {NextRequest,NextResponse} from 'next/server';
 import {requireAdminSession} from '@/lib/auth/admin-session';
 import {requireSoloOwnerAttestation,type SoloOwnerAttestation} from
  '@/lib/auth/c8-solo-owner';
-import {isHostedShadowResearchEnabled} from
+import {isHostedC8SoloOwnerEnabled,isHostedShadowResearchEnabled} from
  '@/lib/orotitan-equity/product/hosted-shadow-research-gate';
 import {getC8ShadowServiceClient} from
  '@/lib/orotitan-equity/product/c8-shadow-service-client';
@@ -18,7 +18,9 @@ const fail=(error:string,status=409)=>NextResponse.json({
 
 /** Human confirmation remains dormant until separate runtime and SQL GO locks. */
 export async function POST(req:NextRequest){
- if(!isHostedShadowResearchEnabled(process.env))return fail('SHADOW_ONLY',404);
+ const hostedResearch=isHostedShadowResearchEnabled(process.env);
+ const c8SoloOwnerOnly=isHostedC8SoloOwnerEnabled(process.env)&&!hostedResearch;
+ if(!hostedResearch&&!c8SoloOwnerOnly)return fail('SHADOW_ONLY',404);
  try{await requireAdminSession();}catch{return fail('UNAUTHORIZED',401);}
  if(req.headers.get('origin')!==new URL(req.url).origin)
   return fail('ORIGIN_MISMATCH',403);
@@ -71,6 +73,10 @@ export async function POST(req:NextRequest){
    return fail('C8_REVIEW_NOT_FOUND_OR_HASH_MISMATCH',409);
 
   const milestone=review.data.milestone_code;
+  if(c8SoloOwnerOnly&&(mode!=='SOLO_OWNER'||milestone!=='J1'))
+   return fail('C8_SOLO_OWNER_SCOPE_ONLY',403);
+  if(milestone==='J1'&&control.data.activation_authority_ref!==p.authorityRef)
+   return fail('J1_C8_GLOBAL_AUTHORITY_REF_INVALID',409);
   let owner:SoloOwnerAttestation|null=null;
   if(mode==='SOLO_OWNER'){
    if(milestone!=='J0'&&milestone!=='J1')return fail('C8_SOLO_MILESTONE_UNSUPPORTED',403);

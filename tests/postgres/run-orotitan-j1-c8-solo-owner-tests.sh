@@ -126,6 +126,8 @@ SQL
 echo 'J1 migration existing-review preflight + atomic rollback: PASS'
 
 apply_base "$solo_db"
+psql -X -v ON_ERROR_STOP=1 -d "$solo_db" \
+ -f "$root/tests/postgres/orotitan-j1-c8-null-constraints.sql"
 solo_context="$(psql -XqAt -F '|' -v ON_ERROR_STOP=1 -d "$solo_db" \
   -f "$root/tests/postgres/orotitan-j1-c8-solo-owner-matrix.sql")"
 IFS='|' read -r solo_review_id solo_review_sha rollback_review_id rollback_review_sha <<<"$solo_context"

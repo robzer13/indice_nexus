@@ -48,6 +48,18 @@ export function isHostedC8ReadOnlyEnabled(env: HostedShadowEnv): boolean {
     isHostedShadowConfigurationValid(env);
 }
 
+/**
+ * Narrow J1 SOLO_OWNER operation mode. It is independent of the wider hosted
+ * Research intake switch and is never writable while C8 READ_ONLY is present.
+ */
+export function isHostedC8SoloOwnerEnabled(env: HostedShadowEnv): boolean {
+  return !isC8ReadOnlyRequested(env) &&
+    env.OROTITAN_C8_SOLO_OWNER_ENABLED === '1' &&
+    env.OROTITAN_C8_J1_OWNER_AUTH_ENABLED === '1' &&
+    env.OROTITAN_C8_J1_AMENDMENT_RATIFIED === '1' &&
+    isHostedShadowConfigurationValid(env);
+}
+
 export function isHostedShadowResearchEnabled(env: HostedShadowEnv): boolean {
   return !isC8ReadOnlyRequested(env) &&
     env.OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED === '1' &&

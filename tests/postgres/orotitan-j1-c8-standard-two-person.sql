@@ -50,10 +50,43 @@ BEGIN
  EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_ACCEPTANCE_LOCKED' THEN RAISE;END IF;END;
 END $locks_closed$;
 UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
- enabled=true,activation_authority_ref='GO_ACCEPT_J0_LOCAL_GLOBAL_20261201'
+ enabled=true,activation_authority_ref='GO_ACCEPT_J1_LOCAL_20261201'
 WHERE lock_name='GLOBAL_SHADOW';
 UPDATE public.orotitan_j0_c8_milestone_activation_v1 SET enabled=true,
  authority_ref='GO_ACCEPT_J1_LOCAL_20261201' WHERE milestone_code='J1';
+UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
+ activation_authority_ref='GO_ACCEPT_J1_GLOBAL_OTHER_20261201'
+WHERE lock_name='GLOBAL_SHADOW';
+SET ROLE service_role;
+DO $standard_global_authority_divergence$
+DECLARE review_id uuid:=current_setting('orotitan.j1.standard_review_id')::uuid;
+ review_sha text:=current_setting('orotitan.j1.standard_review_sha');
+BEGIN
+ BEGIN
+  PERFORM public.orotitan_j1_c8_accept_standard_review_v1('orotitan:c8:decision:j1-standard-global-divergence',
+   review_id,review_sha,'Different local approver','ACCEPTER J1 SHADOW','GO_ACCEPT_J1_LOCAL_20261201');
+  RAISE EXCEPTION 'J1_STANDARD_GLOBAL_AUTHORITY_DIVERGENCE_ACCEPTED';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_GLOBAL_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
+END $standard_global_authority_divergence$;
+RESET ROLE;
+UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
+ activation_authority_ref='GO_ACCEPT_J1_OTHER_20261201'
+WHERE lock_name='GLOBAL_SHADOW';
+SET ROLE service_role;
+DO $standard_milestone_authority_divergence$
+DECLARE review_id uuid:=current_setting('orotitan.j1.standard_review_id')::uuid;
+ review_sha text:=current_setting('orotitan.j1.standard_review_sha');
+BEGIN
+ BEGIN
+  PERFORM public.orotitan_j1_c8_accept_standard_review_v1('orotitan:c8:decision:j1-standard-milestone-divergence',
+   review_id,review_sha,'Different local approver','ACCEPTER J1 SHADOW','GO_ACCEPT_J1_OTHER_20261201');
+  RAISE EXCEPTION 'J1_STANDARD_MILESTONE_AUTHORITY_DIVERGENCE_ACCEPTED';
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_MILESTONE_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
+END $standard_milestone_authority_divergence$;
+RESET ROLE;
+UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
+ activation_authority_ref='GO_ACCEPT_J1_LOCAL_20261201'
+WHERE lock_name='GLOBAL_SHADOW';
 SET ROLE service_role;
 DO $standard_negative$
 DECLARE review_id uuid:=current_setting('orotitan.j1.standard_review_id')::uuid;
@@ -68,7 +101,7 @@ BEGIN
   PERFORM public.orotitan_j1_c8_accept_standard_review_v1('orotitan:c8:decision:j1-standard-wrong-authority',
    review_id,review_sha,'Different local approver','ACCEPTER J1 SHADOW','GO_ACCEPT_J1_OTHER_20261201');
   RAISE EXCEPTION 'J1_STANDARD_WRONG_AUTHORITY_ACCEPTED';
- EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_MILESTONE_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_GLOBAL_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
 END $standard_negative$;
 RESET ROLE;
 UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET solo_j1_owner_enabled=true,

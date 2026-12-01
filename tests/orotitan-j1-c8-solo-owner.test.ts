@@ -4,7 +4,8 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {join} from 'node:path';
 import {J1_SOLO_AMENDMENT_SHA256,getSoloOwnerConfig} from '../lib/auth/c8-solo-owner-core';
-import {isHostedShadowResearchEnabled} from '../lib/orotitan-equity/product/hosted-shadow-research-gate';
+import {isHostedC8SoloOwnerEnabled,isHostedShadowResearchEnabled} from
+ '../lib/orotitan-equity/product/hosted-shadow-research-gate';
 import {verifyC8ImmutableGithubMarkdown} from
  '../lib/orotitan-equity/product/c8-immutable-github-markdown';
 
@@ -71,6 +72,13 @@ test('J1 hosted runtime gate remains closed without complete, explicitly enabled
  assert.equal(isHostedShadowResearchEnabled(allowed),true);
  assert.equal(isHostedShadowResearchEnabled({...allowed,OROTITAN_C8_READ_ONLY_ENABLED:'1'}),false);
  assert.equal(isHostedShadowResearchEnabled({...allowed,OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED:'0'}),false);
+ const narrow={...allowed,OROTITAN_C8_SOLO_OWNER_ENABLED:'1',
+  OROTITAN_C8_J1_OWNER_AUTH_ENABLED:'1',OROTITAN_C8_J1_AMENDMENT_RATIFIED:'1'};
+ delete (narrow as Record<string,string|undefined>).OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED;
+ delete (narrow as Record<string,string|undefined>).OROTITAN_SHARED_INBOX_TEST_ENABLED;
+ assert.equal(isHostedC8SoloOwnerEnabled(narrow),true);
+ assert.equal(isHostedShadowResearchEnabled(narrow),false);
+ assert.equal(isHostedC8SoloOwnerEnabled({...narrow,OROTITAN_C8_READ_ONLY_ENABLED:'1'}),false);
 });
 
 test('J1 candidate is additive, pins the amendment and keeps both governance modes and locks distinct',()=>{
@@ -84,6 +92,11 @@ test('J1 candidate is additive, pins the amendment and keeps both governance mod
  assert.match(sql,/J1_C8_TECHNICAL_REVIEW_BLOCKED/);
  assert.match(sql,/orotitan_j1_c8_accept_solo_review_v1/);
  assert.match(sql,/orotitan_j1_c8_accept_standard_review_v1/);
+ assert.match(sql,/activation_authority_ref IS DISTINCT FROM p_authority_ref/);
+ assert.match(sql,/J1_C8_GLOBAL_AUTHORITY_REF_INVALID/);
+ assert.match(sql,/amendment_sha256 IS NOT NULL/);
+ assert.match(sql,/decision_sha256 IS NOT NULL/);
+ assert.match(sql,/j0_c8_disabled_without_authority/);
  assert.match(sql,/J1_C8_REVIEW_STALE/);assert.match(sql,/pg_advisory_xact_lock/);
  assert.match(sql,/REVOKE ALL ON FUNCTION/);assert.match(sql,/TO service_role/);
  assert.doesNotMatch(sql,/UPDATE\s+public[.]orotitan_runs/i);
@@ -94,6 +107,8 @@ test('J1 candidate is additive, pins the amendment and keeps both governance mod
 test('fixed Shadow transport only admits gate reads and RPCs; it never consults Supabase locally',()=>{
  const source=readFileSync(join(process.cwd(),'lib/orotitan-equity/product/c8-shadow-service-client.ts'),'utf8');
  assert.match(source,/SHADOW_RESEARCH_ORIGIN/);assert.match(source,/C8_SHADOW_TRANSPORT_DENIED/);
+ assert.match(source,/method==='POST'/);
+ assert.match(source,/soloOwnerWriteRpcs/);
  assert.match(source,/orotitan_j1_c8_prepare_solo_review_v1/);
  assert.match(source,/orotitan_j1_c8_accept_solo_review_v1/);
  assert.match(source,/redirect:'error'/);

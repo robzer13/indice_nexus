@@ -204,7 +204,7 @@ BEGIN
  EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J0_APPEND_ONLY_HISTORY' THEN RAISE;END IF;END;
 END $evidence_immutability$;
 UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
- enabled=true,activation_authority_ref='GO_ACCEPT_J0_LOCAL_GLOBAL_20261201'
+ enabled=true,activation_authority_ref='GO_ACCEPT_J1_SOLO_LOCAL_20261201'
 WHERE lock_name='GLOBAL_SHADOW';
 SET ROLE service_role;
 DO $lock_matrix$
@@ -225,6 +225,53 @@ END $lock_matrix$;
 RESET ROLE;
 UPDATE public.orotitan_j0_c8_milestone_activation_v1 SET enabled=true,
  authority_ref='GO_ACCEPT_J1_SOLO_LOCAL_20261201' WHERE milestone_code='J1';
+UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
+ activation_authority_ref='GO_ACCEPT_J1_SOLO_GLOBAL_20261201'
+WHERE lock_name='GLOBAL_SHADOW';
+SET ROLE service_role;
+DO $global_authority_divergence$
+DECLARE r public.orotitan_j0_c8_reviews_v1%ROWTYPE;
+ owner_id uuid:='11111111-1111-4111-8111-111111111111';
+ amendment_ref text:='https://github.com/robzer13/indice_nexus/blob/'||repeat('a',40)||'/docs/audits/J1_LOCAL_MATRIX.md';
+ amendment_sha text:='b7b5a42a341118bd12e64c086640ec9f5ffd7082476dbb6152136cab519e462e';
+BEGIN
+ SELECT * INTO STRICT r FROM public.orotitan_j0_c8_reviews_v1
+ WHERE review_key='orotitan:c8:review:j1-solo-local-nominal';
+ BEGIN
+  PERFORM public.orotitan_j1_c8_accept_solo_review_v1('orotitan:c8:decision:j1-global-divergence',
+   r.review_id,r.review_sha256,'ACCEPTER J1 SHADOW EN MODE SOLO','GO_ACCEPT_J1_SOLO_LOCAL_20261201',
+   'SUPABASE_AUTH',owner_id,amendment_ref,amendment_sha);
+  RAISE EXCEPTION 'J1_GLOBAL_AUTHORITY_DIVERGENCE_ACCEPTED';
+ EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM<>'J1_C8_GLOBAL_AUTHORITY_REF_INVALID' THEN RAISE;END IF;
+ END;
+END $global_authority_divergence$;
+RESET ROLE;
+UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
+ activation_authority_ref='GO_ACCEPT_J1_SOLO_OTHER_20261201'
+WHERE lock_name='GLOBAL_SHADOW';
+SET ROLE service_role;
+DO $milestone_authority_divergence$
+DECLARE r public.orotitan_j0_c8_reviews_v1%ROWTYPE;
+ owner_id uuid:='11111111-1111-4111-8111-111111111111';
+ amendment_ref text:='https://github.com/robzer13/indice_nexus/blob/'||repeat('a',40)||'/docs/audits/J1_LOCAL_MATRIX.md';
+ amendment_sha text:='b7b5a42a341118bd12e64c086640ec9f5ffd7082476dbb6152136cab519e462e';
+BEGIN
+ SELECT * INTO STRICT r FROM public.orotitan_j0_c8_reviews_v1
+ WHERE review_key='orotitan:c8:review:j1-solo-local-nominal';
+ BEGIN
+  PERFORM public.orotitan_j1_c8_accept_solo_review_v1('orotitan:c8:decision:j1-milestone-divergence',
+   r.review_id,r.review_sha256,'ACCEPTER J1 SHADOW EN MODE SOLO','GO_ACCEPT_J1_SOLO_OTHER_20261201',
+   'SUPABASE_AUTH',owner_id,amendment_ref,amendment_sha);
+  RAISE EXCEPTION 'J1_MILESTONE_AUTHORITY_DIVERGENCE_ACCEPTED';
+ EXCEPTION WHEN OTHERS THEN
+  IF SQLERRM<>'J1_C8_MILESTONE_AUTHORITY_REF_INVALID' THEN RAISE;END IF;
+ END;
+END $milestone_authority_divergence$;
+RESET ROLE;
+UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
+ activation_authority_ref='GO_ACCEPT_J1_SOLO_LOCAL_20261201'
+WHERE lock_name='GLOBAL_SHADOW';
 SET ROLE service_role;
 DO $accept_negative$
 DECLARE r public.orotitan_j0_c8_reviews_v1%ROWTYPE;
@@ -253,19 +300,19 @@ BEGIN
    r.review_id,r.review_sha256,'ACCEPTER J1 SHADOW EN MODE SOLO','GO_ACCEPT_J1_SOLO_OTHER_20261201',
    'SUPABASE_AUTH',owner_id,amendment_ref,amendment_sha);
   RAISE EXCEPTION 'J1_WRONG_AUTHORITY_BYPASSED';
- EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_MILESTONE_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_GLOBAL_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
  BEGIN
   PERFORM public.orotitan_j1_c8_accept_solo_review_v1('orotitan:c8:decision:j1-j0-authority',
    r.review_id,r.review_sha256,'ACCEPTER J1 SHADOW EN MODE SOLO','GO_ACCEPT_J0_SOLO_LOCAL_20261201',
    'SUPABASE_AUTH',owner_id,amendment_ref,amendment_sha);
   RAISE EXCEPTION 'J0_AUTHORITY_ACCEPTED_J1';
  EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_SOLO_DECISION_INPUT_INVALID' THEN RAISE;END IF;END;
- -- A standard-mode acceptance cannot use a SOLO authority or SOLO review.
+ -- A standard-mode request cannot consume the active SOLO global authority.
  BEGIN
   PERFORM public.orotitan_j1_c8_accept_standard_review_v1('orotitan:c8:decision:j1-wrong-mode',
    r.review_id,r.review_sha256,'Second reviewer','ACCEPTER J1 SHADOW','GO_ACCEPT_J1_LOCAL_20261201');
   RAISE EXCEPTION 'J1_SOLO_REVIEW_USED_AS_STANDARD';
- EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_GOVERNANCE_MODE_MISMATCH' THEN RAISE;END IF;END;
+ EXCEPTION WHEN OTHERS THEN IF SQLERRM<>'J1_C8_GLOBAL_AUTHORITY_REF_INVALID' THEN RAISE;END IF;END;
 END $accept_negative$;
 RESET ROLE;
 
@@ -349,7 +396,7 @@ BEGIN
 END $final_reviews$;
 RESET ROLE;
 UPDATE public.orotitan_j0_c8_acceptance_control_v1 SET
- enabled=true,activation_authority_ref='GO_ACCEPT_J0_LOCAL_GLOBAL_20261201'
+ enabled=true,activation_authority_ref='GO_ACCEPT_J1_SOLO_LOCAL_20261201'
 WHERE lock_name='GLOBAL_SHADOW';
 UPDATE public.orotitan_j0_c8_milestone_activation_v1 SET enabled=true,
  authority_ref='GO_ACCEPT_J1_SOLO_LOCAL_20261201' WHERE milestone_code='J1';

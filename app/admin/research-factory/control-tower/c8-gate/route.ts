@@ -1,6 +1,7 @@
 import {NextRequest,NextResponse} from 'next/server';
 import {requireAdminSession} from '@/lib/auth/admin-session';
-import {isHostedShadowResearchEnabled,isHostedC8ReadOnlyEnabled,isC8ReadOnlyRequested} from
+import {isHostedShadowResearchEnabled,isHostedC8ReadOnlyEnabled,
+ isHostedC8SoloOwnerEnabled,isC8ReadOnlyRequested} from
  '@/lib/orotitan-equity/product/hosted-shadow-research-gate';
 import {getC8GateReadClient} from
  '@/lib/orotitan-equity/product/c8-gate-read-server';
@@ -13,16 +14,18 @@ const fail=(error:string,status=409)=>NextResponse.json({
 },{status,headers});
 
 export async function GET(req:NextRequest){
- if(!(isHostedC8ReadOnlyEnabled(process.env)||
-      isHostedShadowResearchEnabled(process.env)))return fail('SHADOW_ONLY',404);
+ const hostedResearch=isHostedShadowResearchEnabled(process.env);
+ const c8SoloOwnerOnly=isHostedC8SoloOwnerEnabled(process.env)&&!hostedResearch;
+ if(!(isHostedC8ReadOnlyEnabled(process.env)||c8SoloOwnerOnly||hostedResearch))
+  return fail('SHADOW_ONLY',404);
  try{await requireAdminSession();}catch{return fail('UNAUTHORIZED',401);}
  const milestone=new URL(req.url).searchParams.get('milestone')??'J0';
  if(!/^J[0-8]$/.test(milestone))return fail('J0_C8_MILESTONE_INVALID',400);
+ if(c8SoloOwnerOnly&&milestone!=='J1')return fail('C8_SOLO_OWNER_SCOPE_ONLY',403);
  try{
   const client=getC8GateReadClient();
   const [check,control,milestoneControl,reviews,decisions]=await Promise.all([
-   client.rpc('orotitan_j0_c8_read_gate_v1',{p_milestone:milestone},
-    {get:isC8ReadOnlyRequested(process.env)}),
+   client.rpc('orotitan_j0_c8_read_gate_v1',{p_milestone:milestone}),
    client.from('orotitan_j0_c8_acceptance_control_v1')
     .select('enabled,activation_authority_ref').eq('lock_name','GLOBAL_SHADOW').single(),
    client.from('orotitan_j0_c8_milestone_activation_v1')

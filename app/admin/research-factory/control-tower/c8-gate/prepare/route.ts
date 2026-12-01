@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {requireAdminSession} from '@/lib/auth/admin-session';
 import {requireSoloOwnerAttestation,type SoloOwnerAttestation} from
  '@/lib/auth/c8-solo-owner';
-import {isHostedShadowResearchEnabled} from
+import {isHostedC8SoloOwnerEnabled,isHostedShadowResearchEnabled} from
  '@/lib/orotitan-equity/product/hosted-shadow-research-gate';
 import {getC8ShadowServiceClient} from
  '@/lib/orotitan-equity/product/c8-shadow-service-client';
@@ -39,7 +39,9 @@ function parseTechnicalReview(value:unknown):TechnicalReview|null{
  return review;
 }
 export async function POST(req:NextRequest){
- if(!isHostedShadowResearchEnabled(process.env))return fail('SHADOW_ONLY',404);
+ const hostedResearch=isHostedShadowResearchEnabled(process.env);
+ const c8SoloOwnerOnly=isHostedC8SoloOwnerEnabled(process.env)&&!hostedResearch;
+ if(!hostedResearch&&!c8SoloOwnerOnly)return fail('SHADOW_ONLY',404);
  try{await requireAdminSession();}catch{return fail('UNAUTHORIZED',401);}
  if(req.headers.get('origin')!==new URL(req.url).origin)
   return fail('ORIGIN_MISMATCH',403);
@@ -55,6 +57,8 @@ export async function POST(req:NextRequest){
  const v=input as Record<string,unknown>;
  const baseKeys=['reviewKey','milestone','auditRef','auditSha256','reviewerLabel','evidenceEventIds'];
  const mode=v.governanceMode??'STANDARD_TWO_PERSON';
+ if(c8SoloOwnerOnly&&(mode!=='SOLO_OWNER'||v.milestone!=='J1'))
+  return fail('C8_SOLO_OWNER_SCOPE_ONLY',403);
  const allowed=new Set([...baseKeys,'governanceMode','technicalReview']);
  if(baseKeys.some(k=>!(k in v))||Object.keys(v).some(k=>!allowed.has(k))||
     !['STANDARD_TWO_PERSON','SOLO_OWNER'].includes(String(mode)))
