@@ -15,7 +15,8 @@
       "fix/orotitan-p0-partial-catalog-20261129": false,
       "feat/orotitan-p12-p13-dynamic-valuation": false,
       "feat/orotitan-p14-unified-investment-cockpit": false,
-      "feat/orotitan-p2-investment-dossier": false
+      "feat/orotitan-p2-investment-dossier": false,
+      "feat/orotitan-p31d-j1-solo-owner-20261201": false
     }
   }
 }
