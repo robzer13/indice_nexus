@@ -47,7 +47,7 @@ const dependencies:J2StartHandlerDependencies={
    throw Error('J2_STAGE_START_RUN_MISMATCH');
   const client=getJ2ResearchStageStartShadowClient();
   // Exactly one POST; transport and caller never retry an uncertain result.
-  const rpc=await client.rpc(plan.rpc,plan.args);
+  const rpc=await client.rpc(plan.rpc,plan.args).retry(false);
   if(rpc.error)throw Error('J2_STAGE_START_RPC_FAILED');
   const reply=object(rpc.data);
   if(reply.run_id!==J2_PILOT_RUN_ID||reply.stage!=='RESEARCH'||

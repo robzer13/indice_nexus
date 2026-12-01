@@ -159,10 +159,14 @@ test('J2 isolated SHADOW stage-start configuration cannot inherit J1/C8 access',
  assert.equal(isHostedJ2ResearchPreviewEnabled({...valid,OROTITAN_J2_STAGE_START_RUNTIME_GO:'0'}),true);
  assert.equal(isJ2ResearchTransportRequestAllowed('GET',
   SHADOW_RESEARCH_ORIGIN+'/rest/v1/orotitan_runs?select=run_id',valid),true);
+ assert.equal(isJ2ResearchTransportRequestAllowed('POST',
+  SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/orotitan_j0_c8_read_gate_v1',valid,
+  '{"p_milestone":"J0"}'),true);
+ assert.equal(isJ2ResearchTransportRequestAllowed('POST',
+  SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/orotitan_j0_c8_read_gate_v1',valid,
+  '{"p_milestone":"J1"}'),true);
  assert.equal(isJ2ResearchTransportRequestAllowed('GET',
-  SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/orotitan_j0_c8_read_gate_v1?p_milestone=J0',valid),true);
- assert.equal(isJ2ResearchTransportRequestAllowed('GET',
-  SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/orotitan_j0_c8_read_gate_v1?p_milestone=J1',valid),true);
+  SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/orotitan_j0_c8_read_gate_v1?p_milestone=J0',valid),false);
  assert.equal(isJ2ResearchTransportRequestAllowed('POST',
   SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/start_orotitan_stage',valid),true);
  assert.equal(isJ2ResearchTransportRequestAllowed('POST',
@@ -178,6 +182,21 @@ test('J2 isolated SHADOW stage-start configuration cannot inherit J1/C8 access',
   assert.equal(isJ2ResearchTransportRequestAllowed(method,
    SHADOW_RESEARCH_ORIGIN+path,valid),false,method+' '+path);
  }
+ const gateEndpoint=SHADOW_RESEARCH_ORIGIN+
+  '/rest/v1/rpc/orotitan_j0_c8_read_gate_v1';
+ for(const body of [
+  undefined,
+  '{"p_milestone":"J2"}',
+  '{"p_milestone":"J0","extra":false}',
+  '{"p_milestone":"J0","p_milestone":"J1"}',
+  'not-json',
+ ] as const){
+  assert.equal(isJ2ResearchTransportRequestAllowed('POST',gateEndpoint,
+   valid,body),false,String(body));
+ }
+ assert.equal(isJ2ResearchTransportRequestAllowed('POST',
+  'https://attacker.example/rest/v1/rpc/orotitan_j0_c8_read_gate_v1',
+  valid,'{"p_milestone":"J0"}'),false);
  for(const patch of [
   {OROTITAN_C8_READ_ONLY_ENABLED:'1'},
   {OROTITAN_C8_READ_ONLY_ENABLED:'0'},

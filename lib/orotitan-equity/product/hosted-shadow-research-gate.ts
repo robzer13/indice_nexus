@@ -103,10 +103,25 @@ const J2_READ_ONLY_PATHS=new Set([
  '/rest/v1/orotitan_p0e_run_admission_receipts_v1',
 ]);
 
-/** Server transport allowlist: Registry reads, J0/J1 gate reads, or one exact
- * stage-start RPC. Callers cannot choose a backend or widen the RPC surface. */
+function exactGateReadBody(body:string|undefined):boolean{
+ if(typeof body!=='string')return false;
+ try{
+  const parsed:unknown=JSON.parse(body);
+  if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))return false;
+  const record=parsed as Record<string,unknown>;
+  if(Object.keys(record).length!==1||
+     Object.keys(record)[0]!=='p_milestone'||
+     (record.p_milestone!=='J0'&&record.p_milestone!=='J1'))return false;
+  // Supabase's RPC serializer emits this exact form. Requiring it also rejects
+  // duplicate JSON keys instead of letting JSON.parse silently pick one.
+  return JSON.stringify(record)===body;
+ }catch{return false;}
+}
+
+/** Server transport allowlist: Registry reads, POST-only J0/J1 gate reads,
+ * or one exact stage-start RPC. Callers cannot choose a backend or widen it. */
 export function isJ2ResearchTransportRequestAllowed(
- method:string,urlText:string,env:HostedShadowEnv,
+ method:string,urlText:string,env:HostedShadowEnv,body?:string,
 ):boolean{
  let url:URL;
  try{url=new URL(urlText);}catch{return false;}
@@ -116,10 +131,9 @@ export function isJ2ResearchTransportRequestAllowed(
  const verb=method.toUpperCase();
  const read=(verb==='GET'||verb==='HEAD')&&
   J2_READ_ONLY_PATHS.has(url.pathname);
- const gateRead=verb==='GET'&&
+ const gateRead=verb==='POST'&&url.search===''&&
   url.pathname==='/rest/v1/rpc/orotitan_j0_c8_read_gate_v1'&&
-  [...url.searchParams.keys()].length===1&&
-  ['J0','J1'].includes(url.searchParams.get('p_milestone')??'');
+  exactGateReadBody(body);
  const stageStart=isHostedJ2ResearchStageStartEnabled(env)&&
   verb==='POST'&&url.search===''&&
   url.pathname==='/rest/v1/rpc/start_orotitan_stage';
