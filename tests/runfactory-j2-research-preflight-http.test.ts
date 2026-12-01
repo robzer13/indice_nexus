@@ -4,9 +4,10 @@ import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import test from 'node:test';
 import {NextRequest} from 'next/server';
+import {createClient,type SupabaseClient} from '@supabase/supabase-js';
 import {createJ2ResearchPreflightGetHandler} from
  '../lib/orotitan-equity/product/runfactory-j2-research-preflight-handler';
-import {createJ2ResearchStageStartShadowClient} from
+import {createJ2ResearchTransportFetch} from
  '../lib/orotitan-equity/product/runfactory-j2-stage-start-shadow-transport';
 import {
  isHostedJ2ResearchPreviewEnabled,
@@ -123,7 +124,13 @@ async function localFixture(options:FixtureOptions={}){
  };
 }
 
-function makeHandler(client:ReturnType<typeof createJ2ResearchStageStartShadowClient>){
+function makeClient(fixtureFetch:typeof fetch):SupabaseClient{
+ return createClient(SHADOW_RESEARCH_ORIGIN,syntheticKey,{
+  auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false},
+  global:{fetch:createJ2ResearchTransportFetch(fixtureFetch,env)},
+ });
+}
+function makeHandler(client:SupabaseClient){
  return createJ2ResearchPreflightGetHandler({
   enabled:()=>isHostedJ2ResearchPreviewEnabled(env),
   readVerifiedHandoff:async()=>Response.json(verifiedHandoff),
@@ -137,7 +144,7 @@ function preflightRequest(){
 test('J2 preflight route uses Supabase POST RPC transport against local fixtures and stays read-only',async()=>{
  const fixture=await localFixture();
  try{
-  const client=createJ2ResearchStageStartShadowClient(fixture.fixtureFetch,env);
+  const client=makeClient(fixture.fixtureFetch);
   const response=await makeHandler(client)(preflightRequest());
   const body=await response.json() as Record<string,unknown>;
   assert.equal(response.status,200);
@@ -166,7 +173,7 @@ test('J2 preflight route uses Supabase POST RPC transport against local fixtures
 test('J2 preflight blocks Research start until J1 acceptance and sends no start RPC',async()=>{
  const fixture=await localFixture({j1Accepted:false});
  try{
-  const client=createJ2ResearchStageStartShadowClient(fixture.fixtureFetch,env);
+  const client=makeClient(fixture.fixtureFetch);
   const response=await makeHandler(client)(preflightRequest());
   const body=await response.json() as Record<string,unknown>;
   assert.equal(response.status,409);
@@ -181,7 +188,7 @@ test('J2 preflight blocks Research start until J1 acceptance and sends no start 
 test('Supabase SDK GET and extra-field gate calls are denied before local transport',async()=>{
  const fixture=await localFixture();
  try{
-  const client=createJ2ResearchStageStartShadowClient(fixture.fixtureFetch,env);
+  const client=makeClient(fixture.fixtureFetch);
   const getResult=await client.rpc('orotitan_j0_c8_read_gate_v1',
    {p_milestone:'J0'},{get:true}).retry(false);
   const extraResult=await client.rpc('orotitan_j0_c8_read_gate_v1',
@@ -195,7 +202,7 @@ test('Supabase SDK GET and extra-field gate calls are denied before local transp
 test('Supabase POST RPC with PGRST303 is never retried',async()=>{
  const fixture=await localFixture({pgrst303:true});
  try{
-  const client=createJ2ResearchStageStartShadowClient(fixture.fixtureFetch,env);
+  const client=makeClient(fixture.fixtureFetch);
   const result=await client.rpc('orotitan_j0_c8_read_gate_v1',
    {p_milestone:'J1'});
   assert.ok(result.error);

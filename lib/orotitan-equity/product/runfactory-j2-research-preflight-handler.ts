@@ -1,10 +1,9 @@
 import {NextResponse,type NextRequest} from 'next/server';
-import type {createJ2ResearchStageStartShadowClient} from
- './runfactory-j2-stage-start-shadow-transport';
+import type {SupabaseClient} from '@supabase/supabase-js';
 import {assessJ2ResearchStart} from
  './runfactory-j2-research-admission-v1';
 
-type J2ReadClient=ReturnType<typeof createJ2ResearchStageStartShadowClient>;
+type J2ReadClient=SupabaseClient;
 export type J2ResearchPreflightDependencies=Readonly<{
  enabled:()=>boolean;
  readVerifiedHandoff:(request:NextRequest)=>Promise<Response>;
