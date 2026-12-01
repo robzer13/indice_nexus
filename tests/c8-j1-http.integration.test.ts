@@ -39,6 +39,7 @@ const decisionId='44444444-4444-4444-8444-444444444444';
 const decisionSha='e'.repeat(64);
 const j1Authority='GO_ACCEPT_J1_SOLO_LOCAL_20261201';
 const localOwnerToken='synthetic-local-owner-token';
+const localOtp='123456';
 const sessionSecret='synthetic-local-session-secret-longer-than-thirty-two-characters';
 const serviceKey='synthetic-local-service-key-with-no-remote-authority-over-forty-chars';
 const upstreamCalls:Array<{kind:string;method:string;path:string;body:string}> = [];
@@ -68,10 +69,11 @@ const state:{
  milestone:{enabled:boolean;authority_ref:string|null};
  review:LocalReview|null;
  decision:LocalDecision|null;
+ otpEmail:string|null;
 }={
  control:{enabled:false,activation_authority_ref:null,solo_j1_owner_enabled:true,
   solo_j1_amendment_ref:amendmentRef,solo_j1_amendment_sha256:amendmentSha},
- milestone:{enabled:false,authority_ref:null},review:null,decision:null,
+ milestone:{enabled:false,authority_ref:null},review:null,decision:null,otpEmail:null,
 };
 
 function sendJson(res:ServerResponse,status:number,value:unknown,headers:Record<string,string>={}){
@@ -110,7 +112,28 @@ const upstreamServer=createServer(async(req,res)=>{
   return sendJson(res,404,{message:'local fixture not found'});
  }
  if(kind!=='supabase')return sendJson(res,403,{message:'unrecognized local fixture host'});
+ if(url.pathname==='/auth/v1/otp'){
+  const args=JSON.parse(body||'{}') as {email?:unknown;create_user?:unknown};
+  if(req.method!=='POST'||args.email!=='owner@local.invalid'||args.create_user!==false)
+   return sendJson(res,400,{message:'invalid local OTP request'});
+  state.otpEmail=args.email;
+  return sendJson(res,200,{message_id:'local-otp-message-id'});
+ }
+ if(url.pathname==='/auth/v1/verify'){
+  const args=JSON.parse(body||'{}') as {email?:unknown;token?:unknown;type?:unknown};
+  if(req.method!=='POST'||args.email!==state.otpEmail||args.token!==localOtp||args.type!=='email')
+   return sendJson(res,401,{message:'invalid local OTP'});
+  const expiresAt=Math.floor(Date.now()/1000)+3600;
+  return sendJson(res,200,{access_token:localOwnerToken,token_type:'bearer',expires_in:3600,
+   expires_at:expiresAt,refresh_token:'synthetic-local-refresh-token',user:{
+    id:ownerId,email:'owner@local.invalid',email_confirmed_at:'2026-12-01T00:00:00Z',
+    is_anonymous:false,aud:'authenticated',role:'authenticated',app_metadata:{provider:'email'},
+    user_metadata:{},identities:[],created_at:'2026-12-01T00:00:00Z',
+   }});
+ }
  if(url.pathname==='/auth/v1/user'){
+  if(req.headers.authorization!==`Bearer ${localOwnerToken}`)
+   return sendJson(res,401,{message:'invalid local owner bearer token'});
   return sendJson(res,200,{id:ownerId,email:'owner@local.invalid',
    email_confirmed_at:'2026-12-01T00:00:00Z',is_anonymous:false,
    app_metadata:{provider:'email'},user_metadata:{}});
@@ -185,7 +208,13 @@ let routeServer:ReturnType<typeof createServer>|undefined;
 let gateGet:((request:NextRequest)=>Promise<Response>)|undefined;
 let preparePost:((request:NextRequest)=>Promise<Response>)|undefined;
 let acceptPost:((request:NextRequest)=>Promise<Response>)|undefined;
+let ownerSessionGet:((request:NextRequest)=>Promise<Response>)|undefined;
+let ownerOtpRequestPost:((request:NextRequest)=>Promise<Response>)|undefined;
+let ownerOtpVerifyPost:((request:NextRequest)=>Promise<Response>)|undefined;
+let ownerLogoutPost:((request:NextRequest)=>Promise<Response>)|undefined;
 let clientFactory:(()=>import('@supabase/supabase-js').SupabaseClient)|undefined;
+const ownerCookieJar=new Map<string,string>();
+const ownerCookieObservations:Array<{path:string;value:string|undefined}>=[];
 const environmentBefore=new Map<string,string|undefined>();
 const envKeys=['NODE_ENV','VERCEL_ENV','OROTITAN_C8_SOLO_OWNER_ENABLED',
  'OROTITAN_C8_J1_OWNER_AUTH_ENABLED','OROTITAN_C8_J1_AMENDMENT_RATIFIED',
@@ -215,12 +244,24 @@ async function close(server:ReturnType<typeof createServer>|undefined){
  if(!server?.listening)return;
  await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve()));
 }
-function sessionCookie(){
- return `orotitan_admin_session=${adminToken()}; orotitan_c8_owner_access_token=${localOwnerToken}`;
+function setOwnerCookieFromResponse(header:string){
+ const [pair,...attributes]=header.split(';');
+ const separator=pair.indexOf('=');
+ if(separator<1||pair.slice(0,separator).trim()!=='orotitan_c8_owner_access_token')return;
+ const value=pair.slice(separator+1).trim();
+ const maxAge=attributes.find(attribute=>/^\s*max-age=/i.test(attribute));
+ if(value===''||maxAge&&Number(maxAge.split('=')[1])===0)
+  ownerCookieJar.delete('orotitan_c8_owner_access_token');
+ else ownerCookieJar.set('orotitan_c8_owner_access_token',value);
 }
-async function routeRequest(method:'GET'|'POST',path:string,body?:unknown,authenticated=true){
+async function routeRequest(method:'GET'|'POST',path:string,body?:unknown,adminAuthenticated=true){
  const headers=new Headers();
- if(authenticated)headers.set('cookie',sessionCookie());
+ const cookies:string[]=[];
+ if(adminAuthenticated)cookies.push(`orotitan_admin_session=${adminToken()}`);
+ const ownerCookie=ownerCookieJar.get('orotitan_c8_owner_access_token');
+ if(ownerCookie&&path.startsWith('/admin/research-factory/control-tower/c8-gate'))
+  cookies.push(`orotitan_c8_owner_access_token=${ownerCookie}`);
+ if(cookies.length)headers.set('cookie',cookies.join('; '));
  if(method==='POST'){
   headers.set('origin',`http://127.0.0.1:${routePort}`);
   headers.set('content-type','application/json');
@@ -228,6 +269,8 @@ async function routeRequest(method:'GET'|'POST',path:string,body?:unknown,authen
  const response=await originalFetch(`http://127.0.0.1:${routePort}${path}`,{
   method,headers,body:method==='POST'?JSON.stringify(body??{}):undefined,
  });
+ const setCookies=response.headers.getSetCookie?.()??[response.headers.get('set-cookie')??''];
+ for(const cookie of setCookies)if(cookie)setOwnerCookieFromResponse(cookie);
  return {response,data:await response.json() as Record<string,unknown>};
 }
 
@@ -280,7 +323,8 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
  const routeState=globalThis as typeof globalThis&{__c8HttpCookies?:Record<string,string>};
  routeServer=createServer(async(req,res)=>{
   try{
-   routeState.__c8HttpCookies=readCookieHeader(req.headers.cookie);
+   const incomingCookies=readCookieHeader(req.headers.cookie);
+   routeState.__c8HttpCookies=incomingCookies;
    const chunks:Buffer[]=[];
    for await(const chunk of req)chunks.push(Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk));
    const rawBody=Buffer.concat(chunks);
@@ -295,9 +339,15 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
    }) as NextRequest;
    let response:Response;
    const path=new URL(request.url).pathname;
+   if(path.startsWith('/admin/research-factory/control-tower/c8-gate/owner-session'))
+    ownerCookieObservations.push({path,value:incomingCookies.orotitan_c8_owner_access_token});
    if(path==='/admin/research-factory/control-tower/c8-gate')response=await gateGet!(request);
    else if(path==='/admin/research-factory/control-tower/c8-gate/prepare')response=await preparePost!(request);
    else if(path==='/admin/research-factory/control-tower/c8-gate/accept')response=await acceptPost!(request);
+   else if(path==='/admin/research-factory/control-tower/c8-gate/owner-session')response=await ownerSessionGet!(request);
+   else if(path==='/admin/research-factory/control-tower/c8-gate/owner-session/request')response=await ownerOtpRequestPost!(request);
+   else if(path==='/admin/research-factory/control-tower/c8-gate/owner-session/verify')response=await ownerOtpVerifyPost!(request);
+   else if(path==='/admin/research-factory/control-tower/c8-gate/owner-session/logout')response=await ownerLogoutPost!(request);
    else response=new Response('not found',{status:404});
    for(const [name,value] of response.headers)res.setHeader(name,value);
    const bytes=Buffer.from(await response.arrayBuffer());res.writeHead(response.status);res.end(bytes);
@@ -314,12 +364,18 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
   delete routeState.__c8HttpCookies;
  });
 
- const [gate,prepare,accept]=await Promise.all([
+ const [gate,prepare,accept,ownerSession,otpRequest,otpVerify,logout]=await Promise.all([
   import('../app/admin/research-factory/control-tower/c8-gate/route'),
   import('../app/admin/research-factory/control-tower/c8-gate/prepare/route'),
   import('../app/admin/research-factory/control-tower/c8-gate/accept/route'),
+  import('../app/admin/research-factory/control-tower/c8-gate/owner-session/route'),
+  import('../app/admin/research-factory/control-tower/c8-gate/owner-session/request/route'),
+  import('../app/admin/research-factory/control-tower/c8-gate/owner-session/verify/route'),
+  import('../app/admin/research-factory/control-tower/c8-gate/owner-session/logout/route'),
  ]);
  gateGet=gate.GET;preparePost=prepare.POST;acceptPost=accept.POST;
+ ownerSessionGet=ownerSession.GET;ownerOtpRequestPost=otpRequest.POST;
+ ownerOtpVerifyPost=otpVerify.POST;ownerLogoutPost=logout.POST;
  const service=await import('../lib/orotitan-equity/product/c8-shadow-service-client');
  clientFactory=service.getC8ShadowServiceClient;
 
@@ -349,6 +405,12 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
  assert.match(writeAttempt.error?.message??'',/C8_SHADOW_TRANSPORT_DENIED/);
  const readonlyPrepare=await routeRequest('POST','/admin/research-factory/control-tower/c8-gate/prepare',{});
  assert.equal(readonlyPrepare.response.status,404);
+ const callsBeforeReadonlyOtp=upstreamCalls.length;
+ const readonlyOtp=await routeRequest('POST',
+  '/admin/research-factory/control-tower/c8-gate/owner-session/request',
+  {email:'owner@local.invalid',milestone:'J1'});
+ assert.equal(readonlyOtp.response.status,404);
+ assert.equal(upstreamCalls.length,callsBeforeReadonlyOtp);
  assert.equal(upstreamCalls.length,callsBeforeDenied);
  delete process.env.OROTITAN_C8_READ_ONLY_ENABLED;
 
@@ -361,6 +423,66 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
  assert.equal(narrowJ0Read.response.status,403);
  assert.equal(narrowJ0Read.data.error,'C8_SOLO_OWNER_SCOPE_ONLY');
  assert.equal(upstreamCalls.length,callsBeforeNarrowScope);
+
+ const ownerSessionPath='/admin/research-factory/control-tower/c8-gate/owner-session';
+ const unauthenticatedSession=await routeRequest('GET',ownerSessionPath+'?milestone=J1',undefined,false);
+ assert.equal(unauthenticatedSession.response.status,200);
+ assert.equal(unauthenticatedSession.data.authenticated,false);
+ assert.equal(ownerCookieJar.size,0);
+ const invalidJ0Otp=await routeRequest('POST',ownerSessionPath+'/request',
+  {email:'owner@local.invalid',milestone:'J0'});
+ assert.equal(invalidJ0Otp.response.status,403);
+ assert.equal(invalidJ0Otp.data.error,'C8_SOLO_OWNER_SCOPE_ONLY');
+ const otpRequested=await routeRequest('POST',ownerSessionPath+'/request',
+  {email:'owner@local.invalid',milestone:'J1'});
+ assert.equal(otpRequested.response.status,200);
+ assert.equal(otpRequested.data.status,'OTP_REQUESTED');
+ assert.equal(ownerCookieJar.size,0);
+ const otpCall=upstreamCalls.findLast(call=>call.kind==='supabase'&&call.path==='/auth/v1/otp');
+ assert.ok(otpCall);
+ assert.equal(otpCall.method,'POST');
+ const otpPayload=JSON.parse(otpCall.body) as {email?:unknown;create_user?:unknown};
+ assert.equal(otpPayload.email,'owner@local.invalid');
+ assert.equal(otpPayload.create_user,false);
+ const sessionBeforeVerify=await routeRequest('GET',ownerSessionPath);
+ assert.equal(sessionBeforeVerify.response.status,200);
+ assert.equal(sessionBeforeVerify.data.authenticated,false);
+ const invalidOtp=await routeRequest('POST',ownerSessionPath+'/verify',
+  {email:'owner@local.invalid',token:'000000',milestone:'J1'});
+ assert.equal(invalidOtp.response.status,401);
+ assert.equal(invalidOtp.data.error,'OWNER_OTP_INVALID');
+ assert.equal(ownerCookieJar.size,0);
+ const wrongMilestoneVerify=await routeRequest('POST',ownerSessionPath+'/verify',
+  {email:'owner@local.invalid',token:localOtp,milestone:'J0'});
+ assert.equal(wrongMilestoneVerify.response.status,403);
+ assert.equal(wrongMilestoneVerify.data.error,'C8_SOLO_OWNER_SCOPE_ONLY');
+ const otpVerified=await routeRequest('POST',ownerSessionPath+'/verify',
+  {email:'owner@local.invalid',token:localOtp,milestone:'J1'});
+ assert.equal(otpVerified.response.status,200);
+ assert.equal(otpVerified.data.status,'OWNER_ATTESTED');
+ const setCookie=otpVerified.response.headers.get('set-cookie')??'';
+ assert.match(setCookie,/orotitan_c8_owner_access_token=/);
+ assert.match(setCookie,/httponly/i);
+ assert.match(setCookie,/secure/i);
+ assert.match(setCookie,/path=\/admin\/research-factory\/control-tower\/c8-gate/i);
+ assert.equal(ownerCookieJar.get('orotitan_c8_owner_access_token'),localOwnerToken);
+ const verifyCall=upstreamCalls.findLast(call=>call.kind==='supabase'&&call.path==='/auth/v1/verify');
+ assert.ok(verifyCall);
+ assert.equal(verifyCall.method,'POST');
+ const verifyPayload=JSON.parse(verifyCall.body) as {email?:unknown;token?:unknown;type?:unknown};
+ assert.equal(verifyPayload.email,'owner@local.invalid');
+ assert.equal(verifyPayload.token,localOtp);
+ assert.equal(verifyPayload.type,'email');
+ const authenticatedSession=await routeRequest('GET',ownerSessionPath);
+ assert.equal(authenticatedSession.response.status,200);
+ assert.equal(authenticatedSession.data.authenticated,true);
+ assert.equal(authenticatedSession.data.milestone,'J1');
+ assert.ok(ownerCookieObservations.some(observation=>
+  observation.path===ownerSessionPath+'/verify'&&observation.value===undefined));
+ assert.ok(ownerCookieObservations.some(observation=>
+  observation.path===ownerSessionPath&&observation.value===localOwnerToken));
+ assert.ok(upstreamCalls.some(call=>call.kind==='supabase'&&call.method==='GET'&&
+  call.path==='/auth/v1/user'));
 
  const evidenceIds=[
   '55555555-5555-4555-8555-555555555551','55555555-5555-4555-8555-555555555552',
@@ -421,5 +543,16 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
   call.path==='/rest/v1/rpc/orotitan_j1_c8_accept_solo_review_v1'),true);
  assert.equal(upstreamCalls.some(call=>call.kind==='github'&&
   call.path.includes('/OROTITAN_J1_SOLO_OWNER_GOVERNANCE_AMENDMENT_V1_1.md')),true);
+ const beforeLogout=upstreamCalls.filter(call=>call.path==='/auth/v1/user').length;
+ const loggedOut=await routeRequest('POST',ownerSessionPath+'/logout');
+ assert.equal(loggedOut.response.status,200);
+ assert.equal(loggedOut.data.status,'SIGNED_OUT');
+ assert.match(loggedOut.response.headers.get('set-cookie')??'',/max-age=0/i);
+ assert.equal(ownerCookieJar.has('orotitan_c8_owner_access_token'),false);
+ const sessionAfterLogout=await routeRequest('GET',ownerSessionPath);
+ assert.equal(sessionAfterLogout.response.status,200);
+ assert.equal(sessionAfterLogout.data.authenticated,false);
+ assert.equal(upstreamCalls.filter(call=>call.path==='/auth/v1/user').length,beforeLogout);
+ assert.equal(ownerCookieObservations.at(-1)?.value,undefined);
  assert.ok(upstreamCalls.every(call=>call.kind==='github'||call.kind==='supabase'));
 });
