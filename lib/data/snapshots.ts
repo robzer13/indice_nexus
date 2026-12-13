@@ -1,4 +1,5 @@
 import 'server-only';
+import { assertLegacyMutationAllowed } from '@/lib/orotitan-equity/product/shadow-execution-policy';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import {
   assertSnapshotDoesNotExist,
@@ -7,6 +8,7 @@ import {
 } from '@/lib/domain/snapshot';
 
 export async function createImmutableSnapshot(input: SnapshotInput): Promise<void> {
+  assertLegacyMutationAllowed(process.env);
   const supabase = createServerSupabaseClient();
   const { data: existing, error: lookupError } = await supabase
     .from('snapshots')

@@ -1,3 +1,4 @@
+import { classifyExecutionProfile } from '@/lib/orotitan-equity/product/shadow-execution-policy';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { refreshMarketPrices } from '@/lib/market/refresh-prices';
@@ -36,6 +37,10 @@ function isAuthorized(request: NextRequest): boolean {
 export async function GET(request: NextRequest) {
   if (!isAuthorized(request)) {
     return NextResponse.json({ ok: false, error: 'Unauthorized' }, { status: 401 });
+  }
+
+  if (classifyExecutionProfile(process.env) !== 'LEGACY_PRODUCTION') {
+    return NextResponse.json({ ok: false, error: 'F09_LEGACY_MUTATION_DENIED' }, { status: 403 });
   }
 
   try {

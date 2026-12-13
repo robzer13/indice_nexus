@@ -1,5 +1,7 @@
 'use server';
 
+import { assertLegacyMutationAllowed } from '@/lib/orotitan-equity/product/shadow-execution-policy';
+
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { requireAdminSession } from '@/lib/auth/admin-session';
@@ -35,6 +37,7 @@ function enums<T extends string>(candidate: string, values: readonly T[]): T {
 
 export async function createPaperPortfolioAction(): Promise<void> {
   await adminOnly();
+  assertLegacyMutationAllowed(process.env);
   try {
     const { error } = await createServerSupabaseClient().from('paper_portfolios').insert({ code: 'default' });
     if (error && error.code !== '23505') throw new Error(error.message);
@@ -47,6 +50,7 @@ export async function createPaperPortfolioAction(): Promise<void> {
 
 export async function createPaperPolicyAction(form: FormData): Promise<void> {
   await adminOnly();
+  assertLegacyMutationAllowed(process.env);
   try {
     const view = await loadPaperDashboard();
     if (!view.portfolio || view.migrationMissing) throw new Error('Portefeuille ou migration indisponible.');
@@ -89,6 +93,7 @@ export async function createPaperPolicyAction(form: FormData): Promise<void> {
 
 export async function evaluatePaperSignalAction(form: FormData): Promise<void> {
   await adminOnly();
+  assertLegacyMutationAllowed(process.env);
   try {
     const view = await loadPaperDashboard();
     if (!view.portfolio) throw new Error('Portefeuille non initialisé.');
@@ -140,6 +145,7 @@ export async function evaluatePaperSignalAction(form: FormData): Promise<void> {
 
 export async function executeVirtualFillAction(form: FormData): Promise<void> {
   await adminOnly();
+  assertLegacyMutationAllowed(process.env);
   try {
     const view = await loadPaperDashboard();
     const signal = view.signals.find(s => s.id === field(form, 'signal_id'));

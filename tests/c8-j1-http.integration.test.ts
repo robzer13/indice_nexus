@@ -216,7 +216,7 @@ let clientFactory:(()=>import('@supabase/supabase-js').SupabaseClient)|undefined
 const ownerCookieJar=new Map<string,string>();
 const ownerCookieObservations:Array<{path:string;value:string|undefined}>=[];
 const environmentBefore=new Map<string,string|undefined>();
-const envKeys=['NODE_ENV','VERCEL_ENV','OROTITAN_C8_SOLO_OWNER_ENABLED',
+const envKeys=['NODE_ENV','VERCEL_ENV','VERCEL_PROJECT_ID','OROTITAN_J1_RUN_FACTORY_ENABLED','OROTITAN_C8_SOLO_OWNER_ENABLED',
  'OROTITAN_C8_J1_OWNER_AUTH_ENABLED','OROTITAN_C8_J1_AMENDMENT_RATIFIED',
  'OROTITAN_C8_READ_ONLY_ENABLED','OROTITAN_C8_ACCEPTANCE_GO_ENABLED',
  'OROTITAN_C8_OWNER_AUTH_URL','OROTITAN_C8_OWNER_AUTH_PUBLISHABLE_KEY',
@@ -276,7 +276,7 @@ async function routeRequest(method:'GET'|'POST',path:string,body?:unknown,adminA
 
 test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP flow',async(t)=>{
  for(const name of envKeys)environmentBefore.set(name,process.env[name]);
- Object.assign(process.env,{NODE_ENV:'production',VERCEL_ENV:'preview'});
+ Object.assign(process.env,{NODE_ENV:'production',VERCEL_ENV:'preview',VERCEL_PROJECT_ID:'prj_wyMIRXRlKdiVRdblQl75apBIZgW0'});
  process.env.OROTITAN_C8_SOLO_OWNER_ENABLED='1';
  process.env.OROTITAN_C8_J1_OWNER_AUTH_ENABLED='1';
  process.env.OROTITAN_C8_J1_AMENDMENT_RATIFIED='1';
@@ -386,7 +386,19 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
  assert.equal(unauthorized.response.status,401);
  assert.equal(upstreamCalls.length,beforeAuth);
 
+ // Mixed B/READ_ONLY is denied before any fixture request.
  process.env.OROTITAN_C8_READ_ONLY_ENABLED='1';
+ const beforeMixed=upstreamCalls.length;
+ const mixed=await routeRequest('GET','/admin/research-factory/control-tower/c8-gate?milestone=J1');
+ assert.equal(mixed.response.status,404);
+ assert.equal(upstreamCalls.length,beforeMixed);
+ assert.throws(()=>service.getC8ShadowServiceClient(),/C8_READ_ONLY_CONFIG_DENIED/);
+ // Retain original positive read-only contract under exact A configuration.
+ delete process.env.OROTITAN_C8_SOLO_OWNER_ENABLED;
+ delete process.env.OROTITAN_C8_J1_OWNER_AUTH_ENABLED;
+ delete process.env.OROTITAN_C8_J1_AMENDMENT_RATIFIED;
+ process.env.OROTITAN_J1_RUN_FACTORY_ENABLED='1';
+ process.env.OROTITAN_C8_ACCEPTANCE_GO_ENABLED='0';
  const read=await routeRequest('GET','/admin/research-factory/control-tower/c8-gate?milestone=J1');
  assert.equal(read.response.status,200);
  assert.equal(read.data.ok,true);
@@ -413,8 +425,22 @@ test('J1 C8 routes and Supabase transport execute an isolated local SHADOW HTTP 
  assert.equal(upstreamCalls.length,callsBeforeReadonlyOtp);
  assert.equal(upstreamCalls.length,callsBeforeDenied);
  delete process.env.OROTITAN_C8_READ_ONLY_ENABLED;
+ delete process.env.OROTITAN_J1_RUN_FACTORY_ENABLED;
+ process.env.OROTITAN_C8_SOLO_OWNER_ENABLED='1';
+ process.env.OROTITAN_C8_J1_OWNER_AUTH_ENABLED='1';
+ process.env.OROTITAN_C8_J1_AMENDMENT_RATIFIED='1';
+ process.env.OROTITAN_C8_ACCEPTANCE_GO_ENABLED='1';
 
  const narrowClient=clientFactory();
+ const beforeResearch=upstreamCalls.length;
+ process.env.OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED='1';
+ process.env.OROTITAN_SHARED_INBOX_TEST_ENABLED='1';
+ assert.throws(()=>service.getC8ShadowServiceClient(),/C8_SHADOW_CONFIG_DENIED/);
+ const staleClientWrite=await narrowClient.rpc('orotitan_j1_c8_prepare_solo_review_v1',{}).retry(false);
+ assert.match(staleClientWrite.error?.message??'',/C8_SHADOW_TRANSPORT_DENIED/);
+ assert.equal(upstreamCalls.length,beforeResearch);
+ delete process.env.OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED;
+ delete process.env.OROTITAN_SHARED_INBOX_TEST_ENABLED;
  const broadWrite=await narrowClient.rpc('orotitan_j0_record_event_v1',{});
  assert.match(broadWrite.error?.message??'',/C8_SHADOW_TRANSPORT_DENIED/);
  const callsBeforeNarrowScope=upstreamCalls.length;

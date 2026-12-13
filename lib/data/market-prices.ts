@@ -1,4 +1,5 @@
 import 'server-only';
+import { assertLegacyMutationAllowed } from '@/lib/orotitan-equity/product/shadow-execution-policy';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { isStoredQuoteCurrencyCompatible } from '@/lib/market/price-quality';
 import type { MarketPriceRow, MarketSyncRun, QuoteUnit } from '@/lib/domain/types';
@@ -47,6 +48,7 @@ export async function insertMarketPrice(input: {
   source: string;
   raw: unknown;
 }): Promise<void> {
+  assertLegacyMutationAllowed(process.env);
   const supabase = createServerSupabaseClient();
   const { error } = await supabase.from('market_prices').insert({
     company_id: input.companyId,
@@ -80,6 +82,7 @@ export async function recordMarketSyncRun(input: {
   failed: number;
   results: unknown;
 }): Promise<void> {
+  assertLegacyMutationAllowed(process.env);
   const supabase = createServerSupabaseClient();
   const { error } = await supabase.from('market_sync_runs').insert({
     started_at: input.startedAt,

@@ -33,7 +33,7 @@ register('./module-mock-hooks.mjs', import.meta.url, {
   data: {
     resolutions: [['@/lib/market/refresh-prices', 'mock:market-refresh']],
     sources: [...mockSources],
-    modulePrefixes: [new URL('../app/', import.meta.url).href],
+    modulePrefixes: [new URL('../app/', import.meta.url).href, new URL('../lib/orotitan-equity/product/shadow-execution-policy.ts', import.meta.url).href],
   },
 });
 
@@ -49,6 +49,28 @@ function request(authorization?: string): NextRequest {
 test.after(() => {
   if (originalCronSecret === undefined) delete process.env.CRON_SECRET;
   else process.env.CRON_SECRET = originalCronSecret;
+});
+
+// F09: explicit synthetic production identity for these mocked legacy tests only.
+// No service key is supplied; actual network access is not part of this fixture.
+const legacyTestEnv: Record<string, string> = {
+  NODE_ENV: 'production', VERCEL_ENV: 'production',
+  VERCEL_PROJECT_ID: 'prj_QcAsJTaDFVFVgrF2kMeC2vVftmhp',
+  NEXT_PUBLIC_SUPABASE_URL: 'https://cugpgtzygqqlxetyeven.supabase.co',
+};
+const originalLegacyTestEnv = new Map<string, string | undefined>();
+test.beforeEach(() => {
+  for (const [key, value] of Object.entries(legacyTestEnv)) {
+    originalLegacyTestEnv.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+});
+test.afterEach(() => {
+  for (const [key, value] of originalLegacyTestEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  originalLegacyTestEnv.clear();
 });
 
 test.beforeEach(() => {
@@ -156,4 +178,13 @@ test('CRON route returns 500 when the refresh throws globally', async () => {
 
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { ok: false, error: 'COMPANY_LOAD_FAILED' });
+});
+
+test('F09 denies an authenticated cron outside the production profile before refresh', async () => {
+  const { GET } = await routeModule;
+  process.env.VERCEL_ENV = 'preview';
+  const response = await GET(request('Bearer test-cron-secret'));
+  assert.equal(response.status, 403);
+  assert.deepEqual(await response.json(), { ok: false, error: 'F09_LEGACY_MUTATION_DENIED' });
+  assert.deepEqual(routeState.__cronRouteMocks.calls, []);
 });

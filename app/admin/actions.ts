@@ -1,5 +1,7 @@
 'use server';
 
+import { assertLegacyMutationAllowed } from '@/lib/orotitan-equity/product/shadow-execution-policy';
+
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import {
@@ -110,6 +112,7 @@ function issuesMessage(error: { issues: Array<{ path: PropertyKey[]; message: st
 }
 
 async function insertValidatedSnapshot(candidate: unknown, errorPath: string): Promise<never> {
+  assertLegacyMutationAllowed(process.env);
   const parsed = snapshotInputSchema.safeParse(candidate);
   if (!parsed.success) redirect(errorUrl(errorPath, issuesMessage(parsed.error)));
 
@@ -142,6 +145,7 @@ export async function logoutAction(): Promise<void> {
 
 export async function createCompanyAction(formData: FormData): Promise<void> {
   await requireAdmin('/admin/companies/new');
+  assertLegacyMutationAllowed(process.env);
   const parsed = companyInputSchema.safeParse(companyCandidateFromForm(formData));
   if (!parsed.success) redirect(errorUrl('/admin/companies/new', issuesMessage(parsed.error)));
 
@@ -161,6 +165,7 @@ export async function updateCompanyAction(formData: FormData): Promise<void> {
   const slug = textOrNull(formData, 'current_slug') ?? '';
   const path = `/admin/companies/${slug}`;
   await requireAdmin(path);
+  assertLegacyMutationAllowed(process.env);
   const companyId = textOrNull(formData, 'company_id');
   if (!companyId) redirect(errorUrl(path, 'company_id manquant.'));
 
@@ -183,6 +188,7 @@ export async function updateCompanyAction(formData: FormData): Promise<void> {
 export async function createSnapshotAction(formData: FormData): Promise<void> {
   const path = '/admin/snapshots/new';
   await requireAdmin(path);
+  assertLegacyMutationAllowed(process.env);
   let candidate: unknown;
   try {
     candidate = snapshotCandidateFromForm(formData);
@@ -195,6 +201,7 @@ export async function createSnapshotAction(formData: FormData): Promise<void> {
 export async function createSnapshotJsonAction(formData: FormData): Promise<void> {
   const path = '/admin/snapshots/new';
   await requireAdmin(path);
+  assertLegacyMutationAllowed(process.env);
   const companyId = textOrNull(formData, 'json_company_id');
   const raw = textOrNull(formData, 'snapshot_json');
   if (!companyId || !raw) redirect(errorUrl(path, 'Sélectionnez une société et collez un JSON.'));
@@ -240,6 +247,7 @@ export async function createSnapshotJsonAction(formData: FormData): Promise<void
 export async function refreshPricesAction(): Promise<void> {
   const path = '/admin/prices';
   await requireAdmin(path);
+  assertLegacyMutationAllowed(process.env);
 
   const [latestRun] = await getRecentMarketSyncRuns(1);
   const cooldownRemaining = latestRun

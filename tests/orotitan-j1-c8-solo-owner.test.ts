@@ -69,10 +69,12 @@ test('J1 hosted runtime gate remains closed without complete, explicitly enabled
   OROTITAN_SHARED_INBOX_TEST_SERVICE_KEY:'synthetic-non-secret-fixture-key-longer-than-forty-characters',
   SUPABASE_SERVICE_ROLE_KEY:'synthetic-non-secret-fixture-key-longer-than-forty-characters',
   ADMIN_PASSWORD:'synthetic-local-only-password',ADMIN_SESSION_SECRET:'synthetic-local-only-session-secret-longer-than-thirty-two-characters'};
- assert.equal(isHostedShadowResearchEnabled(allowed),true);
+ // F09: historical Research is explicitly out of scope on the J1 candidate.
+ assert.equal(isHostedShadowResearchEnabled(allowed),false);
  assert.equal(isHostedShadowResearchEnabled({...allowed,OROTITAN_C8_READ_ONLY_ENABLED:'1'}),false);
  assert.equal(isHostedShadowResearchEnabled({...allowed,OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED:'0'}),false);
- const narrow={...allowed,OROTITAN_C8_SOLO_OWNER_ENABLED:'1',
+ const narrow={...allowed,VERCEL_PROJECT_ID:'prj_wyMIRXRlKdiVRdblQl75apBIZgW0',
+  OROTITAN_C8_ACCEPTANCE_GO_ENABLED:'0',OROTITAN_C8_SOLO_OWNER_ENABLED:'1',
   OROTITAN_C8_J1_OWNER_AUTH_ENABLED:'1',OROTITAN_C8_J1_AMENDMENT_RATIFIED:'1'};
  delete (narrow as Record<string,string|undefined>).OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED;
  delete (narrow as Record<string,string|undefined>).OROTITAN_SHARED_INBOX_TEST_ENABLED;
