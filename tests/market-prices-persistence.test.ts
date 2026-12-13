@@ -41,6 +41,28 @@ register('./module-mock-hooks.mjs', import.meta.url, {
 
 const persistenceModule = import('../lib/data/market-prices');
 
+// F09: explicit synthetic production identity for these mocked legacy tests only.
+// No service key is supplied; actual network access is not part of this fixture.
+const legacyTestEnv: Record<string, string> = {
+  NODE_ENV: 'production', VERCEL_ENV: 'production',
+  VERCEL_PROJECT_ID: 'prj_QcAsJTaDFVFVgrF2kMeC2vVftmhp',
+  NEXT_PUBLIC_SUPABASE_URL: 'https://cugpgtzygqqlxetyeven.supabase.co',
+};
+const originalLegacyTestEnv = new Map<string, string | undefined>();
+test.beforeEach(() => {
+  for (const [key, value] of Object.entries(legacyTestEnv)) {
+    originalLegacyTestEnv.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+});
+test.afterEach(() => {
+  for (const [key, value] of originalLegacyTestEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  originalLegacyTestEnv.clear();
+});
+
 test.beforeEach(() => {
   persistenceState.__marketPersistenceState.writes = [];
   persistenceState.__marketPersistenceState.errors = {};
@@ -128,4 +150,12 @@ test('Supabase insert errors propagate and do not cause additional writes', asyn
     persistenceState.__marketPersistenceState.writes.map((write) => write.table),
     ['market_sync_runs'],
   );
+});
+
+test('F09 denies market writes before the mocked persistence layer', async () => {
+  const { insertMarketPrice, recordMarketSyncRun } = await persistenceModule;
+  process.env.VERCEL_ENV = 'preview';
+  await assert.rejects(insertMarketPrice({companyId:'fixture',price:100,asOf:'2026-10-16T11:00:00.000Z',source:'YAHOO_FINANCE',raw:{}}), /F09_LEGACY_MUTATION_DENIED/);
+  await assert.rejects(recordMarketSyncRun({startedAt:'2026-10-16T11:00:00.000Z',finishedAt:'2026-10-16T11:00:01.000Z',triggerSource:'ADMIN',companies:0,inserted:0,failed:0,results:[]}), /F09_LEGACY_MUTATION_DENIED/);
+  assert.equal(persistenceState.__marketPersistenceState.writes.length,0);
 });

@@ -3,11 +3,10 @@ import {once} from 'node:events';
 import {createServer} from 'node:http';
 import type {AddressInfo} from 'node:net';
 import test from 'node:test';
+import {register} from 'node:module';
 import {NextRequest} from 'next/server';
 import {createClient,type SupabaseClient} from '@supabase/supabase-js';
 import pack from '../contracts/orotitan-equity/v3/contract-pin-pack-v3/OROTITAN_CONTRACT_PIN_PACK_V3_0_2.json';
-import {createRunPreflightCommitPostHandler} from
- '../app/admin/research-factory/run-preflight/commit/route';
 import {buildP0EShadowInitialPlan} from
  '../lib/orotitan-equity/product/runfactory-p0e-shadow-plan-v1';
 import {createJ1RunFactoryTransportFetch} from
@@ -16,6 +15,17 @@ import {
  SHADOW_RESEARCH_ORIGIN,SHADOW_RESEARCH_PROJECT_REF,
  J1_IDENTITY_PREVIEW_PROJECT_ID,type HostedShadowEnv,
 } from '../lib/orotitan-equity/product/hosted-shadow-research-gate';
+
+// Test-only adapter for Next.js's server-only marker, matching the C8 harness.
+// Real route, policy, SDK and transport are loaded, not mocked.
+register('./module-mock-hooks.mjs',import.meta.url,{
+ data:{
+  resolutions:[['server-only','mock:server-only']],
+  sources:[['mock:server-only','export {};']],
+  modulePrefixes:[new URL('../app/',import.meta.url).href,new URL('../lib/',import.meta.url).href],
+ },
+});
+const routeModule=import('../app/admin/research-factory/run-preflight/commit/route');
 
 const appOrigin='https://j1-preview.example.test';
 const issuerId='81736c80-9d6a-4f4e-bbc1-1b418912d94a';
@@ -182,11 +192,14 @@ function commitRequest(expectedExistingRunId:string|null){
 }
 
 function handlerFor(client:SupabaseClient,j1Enabled=true){
- return createRunPreflightCommitPostHandler({
-  j1Enabled:()=>j1Enabled,
-  requireAdmin:async()=>{},getJ1Client:()=>client,
-  verifyPins:async()=>proof,
- });
+ return async (request:NextRequest)=>{
+  const {createRunPreflightCommitPostHandler}=await routeModule;
+  return createRunPreflightCommitPostHandler({
+   j1Enabled:()=>j1Enabled,
+   requireAdmin:async()=>{},getJ1Client:()=>client,
+   verifyPins:async()=>proof,
+  })(request);
+ };
 }
 
 test('J1 synthetic INITIAL creation uses real Supabase SDK, J0 POST and independent Registry readback',async()=>{
@@ -303,5 +316,16 @@ test('J1 admission POST is attempted once after a transport failure',async()=>{
   assert.equal(fixture.calls.filter(call=>call.url===
    '/rest/v1/rpc/orotitan_j0_c8_read_gate_v1').length,1);
   assert.equal(fixture.newRunCount(),0);
+ }finally{await fixture.close();}
+});
+
+test('F09 J1 transport denies invalid project and conflicting profiles before fixture fetch',async()=>{
+ const fixture=await localShadowFixture();
+ try{
+  for(const patch of [{VERCEL_PROJECT_ID:undefined},{VERCEL_PROJECT_ID:'other'},{OROTITAN_C8_SOLO_OWNER_ENABLED:'1'},{OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED:'1'},{ADMIN_SESSION_SECRET:' '.repeat(40)}]){
+   const transport=createJ1RunFactoryTransportFetch(fixture.fixtureFetch,{...j1Env,...patch});
+   await assert.rejects(transport(new Request(SHADOW_RESEARCH_ORIGIN+'/rest/v1/rpc/orotitan_shadow_create_initial_run_v3_1',{method:'POST',body:'{}'})),/J1_SHADOW_TRANSPORT_DENIED/);
+  }
+  assert.equal(fixture.calls.length,0);
  }finally{await fixture.close();}
 });

@@ -83,6 +83,28 @@ register('./module-mock-hooks.mjs', import.meta.url, {
 
 const refreshModule = import('../lib/market/refresh-prices');
 
+// F09: explicit synthetic production identity for these mocked legacy tests only.
+// No service key is supplied; actual network access is not part of this fixture.
+const legacyTestEnv: Record<string, string> = {
+  NODE_ENV: 'production', VERCEL_ENV: 'production',
+  VERCEL_PROJECT_ID: 'prj_QcAsJTaDFVFVgrF2kMeC2vVftmhp',
+  NEXT_PUBLIC_SUPABASE_URL: 'https://cugpgtzygqqlxetyeven.supabase.co',
+};
+const originalLegacyTestEnv = new Map<string, string | undefined>();
+test.beforeEach(() => {
+  for (const [key, value] of Object.entries(legacyTestEnv)) {
+    originalLegacyTestEnv.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+});
+test.afterEach(() => {
+  for (const [key, value] of originalLegacyTestEnv) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  originalLegacyTestEnv.clear();
+});
+
 test.beforeEach((context) => {
   if (!('mock' in context)) throw new Error('TEST_MOCK_CONTEXT_UNAVAILABLE');
   context.mock.timers.enable({ apis: ['Date'], now: new Date('2026-10-16T12:00:00.000Z') });
@@ -203,4 +225,16 @@ test('a market_sync_runs failure is exposed without changing ADMIN run totals', 
   assert.equal(result.logRecorded, false);
   assert.equal(result.logError, 'Unable to record market sync run: audit rejected');
   assert.equal(recordedInputs.length, 1);
+});
+
+test('F09 denies refresh before the provider and persistence mocks', async () => {
+  const { refreshMarketPrices } = await refreshModule;
+  process.env.VERCEL_ENV = 'preview';
+  let providerCalls=0;
+  refreshState.__marketRefreshMocks.companies=[company(1)];
+  refreshState.__marketRefreshMocks.fetch=async()=>{providerCalls++;throw Error('UNEXPECTED_PROVIDER_CALL');};
+  await assert.rejects(refreshMarketPrices('ADMIN'),/F09_LEGACY_MUTATION_DENIED/);
+  assert.equal(providerCalls,0);
+  assert.equal(insertedInputs.length,0);
+  assert.equal(recordedInputs.length,0);
 });

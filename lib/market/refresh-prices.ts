@@ -1,4 +1,5 @@
 import 'server-only';
+import { assertLegacyMutationAllowed } from '@/lib/orotitan-equity/product/shadow-execution-policy';
 import { getMarketDataCompanies,insertMarketPrice,recordMarketSyncRun } from '@/lib/data/market-prices';
 import { fetchProviderPrice,type MarketPriceProvider } from '@/lib/market/provider';
 
@@ -13,6 +14,7 @@ export interface PriceRefreshResult {
 }
 const MAX_PARALLEL_REQUESTS=4;
 export async function refreshMarketPrices(triggerSource:'CRON'|'ADMIN'):Promise<PriceRefreshResult> {
+  assertLegacyMutationAllowed(process.env);
   const startedAt=new Date().toISOString();
   const companies=await getMarketDataCompanies();
   const results:PriceRefreshItem[]=new Array(companies.length);

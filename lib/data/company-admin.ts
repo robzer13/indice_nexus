@@ -1,4 +1,5 @@
 import 'server-only';
+import { assertLegacyMutationAllowed } from '@/lib/orotitan-equity/product/shadow-execution-policy';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import type { CompanyInput } from '@/lib/domain/company';
 import type { CompanyRecord } from '@/lib/domain/types';
@@ -26,6 +27,7 @@ export async function getCompanyRecordBySlug(slug: string): Promise<CompanyRecor
 }
 
 export async function createCompany(input: CompanyInput): Promise<void> {
+  assertLegacyMutationAllowed(process.env);
   const supabase = createServerSupabaseClient();
   const { error } = await supabase.from('companies').insert(input);
   if (error?.code === '23505') throw new Error('Une société avec ce slug existe déjà.');
@@ -33,6 +35,7 @@ export async function createCompany(input: CompanyInput): Promise<void> {
 }
 
 export async function updateCompanyMetadata(companyId: string, input: CompanyInput): Promise<void> {
+  assertLegacyMutationAllowed(process.env);
   const supabase = createServerSupabaseClient();
   const { error } = await supabase
     .from('companies')

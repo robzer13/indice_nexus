@@ -25,14 +25,14 @@ function validShadowPreview(): Record<string, string> {
   };
 }
 
-test('hosted Research gate admits exact, explicitly enabled SHADOW Preview', () => {
-  assert.equal(isHostedShadowResearchEnabled(validShadowPreview()), true);
+test('F09 J1 candidate retires historical standalone Research Preview', () => {
+  assert.equal(isHostedShadowResearchEnabled(validShadowPreview()), false);
   const withTrailingSlash = {
     ...validShadowPreview(),
     NEXT_PUBLIC_SUPABASE_URL: SHADOW_RESEARCH_ORIGIN + '/',
     OROTITAN_SHARED_INBOX_TEST_URL: SHADOW_RESEARCH_ORIGIN + '/',
   };
-  assert.equal(isHostedShadowResearchEnabled(withTrailingSlash), true);
+  assert.equal(isHostedShadowResearchEnabled(withTrailingSlash), false);
 });
 
 const denied: Array<{ name: string; key: string; value: string | undefined }> = [

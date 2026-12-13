@@ -5,6 +5,8 @@
  * This is a request-receipt UI only. No Research run or publication privileges.
  * Never accept arbitrary project refs in hosted deployments.
  */
+import { classifyExecutionProfile } from './shadow-execution-policy';
+
 export type HostedShadowEnv = Readonly<Record<string, string | undefined>>;
 
 export const SHADOW_RESEARCH_PROJECT_REF = 'awgsurdyvsyolcgpnygh';
@@ -49,15 +51,13 @@ function isHostedShadowConfigurationValid(env: HostedShadowEnv): boolean {
 }
 
 export function isHostedC8ReadOnlyEnabled(env: HostedShadowEnv): boolean {
-  return env.OROTITAN_C8_READ_ONLY_ENABLED === '1' &&
-    isHostedShadowConfigurationValid(env);
+  return classifyExecutionProfile(env) === 'A_SHADOW';
 }
 
 export function isHostedShadowResearchEnabled(env: HostedShadowEnv): boolean {
-  return !isC8ReadOnlyRequested(env) &&
-    env.OROTITAN_HOSTED_SHADOW_RESEARCH_ENABLED === '1' &&
-    env.OROTITAN_SHARED_INBOX_TEST_ENABLED === '1' &&
-    isHostedShadowConfigurationValid(env);
+  // Historical intake is not an authorized runtime of either J1 candidate.
+  void env;
+  return false;
 }
 
 
@@ -67,9 +67,7 @@ export function isHostedShadowResearchEnabled(env: HostedShadowEnv): boolean {
  * The transport-level allowlist is enforced separately by the J1 client.
  */
 export function isHostedJ1RunFactoryEnabled(env: HostedShadowEnv): boolean {
-  return env.OROTITAN_J1_RUN_FACTORY_ENABLED === '1' &&
-    env.OROTITAN_C8_ACCEPTANCE_GO_ENABLED === '0' &&
-    isHostedC8ReadOnlyEnabled(env);
+  return classifyExecutionProfile(env) === 'A_SHADOW';
 }
 
 /** Separate J2-only Preview gate. J1/C8 must never inherit stage-start
